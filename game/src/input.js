@@ -1,0 +1,83 @@
+// Keyboard and pointer input. Held keys give a movement direction and the sprint; one-shot
+// presses (pass, shoot or tackle, start or restart, pause) are queued as bit flags and taken
+// once by the loop, so a press between two frames is never lost and never counted twice.
+
+export const ACTION_PASS = 1;
+export const ACTION_SHOOT = 2;
+export const ACTION_CONFIRM = 4;
+export const ACTION_PAUSE = 8;
+
+const LEFT = new Set(['ArrowLeft', 'KeyA']);
+const RIGHT = new Set(['ArrowRight', 'KeyD']);
+const UP = new Set(['ArrowUp', 'KeyW']);
+const DOWN = new Set(['ArrowDown', 'KeyS']);
+const SPRINT = new Set(['ShiftLeft', 'ShiftRight']);
+const PASS = new Set(['KeyJ', 'KeyZ']);
+const SHOOT = new Set(['KeyK', 'KeyX', 'Space']);
+const CONFIRM = new Set(['Enter']);
+const PAUSE = new Set(['KeyP', 'Escape']);
+
+export function createInput(target) {
+  const held = { left: false, right: false, up: false, down: false, sprint: false };
+  let actions = 0;
+
+  window.addEventListener('keydown', (event) => {
+    if (LEFT.has(event.code)) held.left = true;
+    else if (RIGHT.has(event.code)) held.right = true;
+    else if (UP.has(event.code)) held.up = true;
+    else if (DOWN.has(event.code)) held.down = true;
+    else if (SPRINT.has(event.code)) held.sprint = true;
+    else if (PASS.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_PASS;
+    } else if (SHOOT.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_SHOOT;
+    } else if (CONFIRM.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_CONFIRM;
+    } else if (PAUSE.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_PAUSE;
+    } else return;
+    event.preventDefault();
+  });
+  window.addEventListener('keyup', (event) => {
+    if (LEFT.has(event.code)) held.left = false;
+    else if (RIGHT.has(event.code)) held.right = false;
+    else if (UP.has(event.code)) held.up = false;
+    else if (DOWN.has(event.code)) held.down = false;
+    else if (SPRINT.has(event.code)) held.sprint = false;
+  });
+  // A key released while the tab is hidden never sends keyup: let go of everything on blur.
+  window.addEventListener('blur', () => {
+    held.left = false;
+    held.right = false;
+    held.up = false;
+    held.down = false;
+    held.sprint = false;
+  });
+  target.addEventListener('pointerdown', () => {
+    actions |= ACTION_CONFIRM;
+  });
+
+  return {
+    /**
+     * The held movement as a control object for the world's step: a direction (each axis -1, 0
+     * or 1), whether sprint is held, and the one-shot presses taken by this call.
+     */
+    control() {
+      const taken = actions & (ACTION_PASS | ACTION_SHOOT);
+      actions &= ~(ACTION_PASS | ACTION_SHOOT);
+      return {
+        moveX: (held.right ? 1 : 0) - (held.left ? 1 : 0),
+        moveY: (held.down ? 1 : 0) - (held.up ? 1 : 0),
+        sprint: held.sprint,
+        pass: (taken & ACTION_PASS) !== 0,
+        shoot: (taken & ACTION_SHOOT) !== 0,
+      };
+    },
+    /** The menu presses (confirm, pause) since the last call, as ACTION_* flags. */
+    takeActions() {
+      const taken = actions & (ACTION_CONFIRM | ACTION_PAUSE);
+      actions &= ~(ACTION_CONFIRM | ACTION_PAUSE);
+      return taken;
+    },
+  };
+}
