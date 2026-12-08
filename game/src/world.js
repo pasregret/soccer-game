@@ -28,6 +28,9 @@ function distance(ax, ay, bx, by) {
   return Math.hypot(bx - ax, by - ay);
 }
 
+/** Shirt numbers by formation spot: keeper, defender, midfielder, forward. */
+const NUMBERS = [1, 4, 8, 9];
+
 export function createWorld(random) {
   const players = [];
   for (let team = 0; team < 2; team += 1) {
@@ -36,16 +39,20 @@ export function createWorld(random) {
         team,
         role: FORMATION[spot].role,
         spot,
+        number: NUMBERS[spot],
         x: 0, y: 0, vx: 0, vy: 0,
         faceX: team === 0 ? 1 : -1, faceY: 0,
         homeX: 0, homeY: 0,
         stun: 0, stamina: 1, decide: 0, tackleCd: 0, hold: 0, dive: 0,
+        diveDirY: 0, charge: 0,
       });
     }
   }
   const ball = {
     x: CENTRE_X, y: CENTRE_Y, vx: 0, vy: 0,
     owner: null, lastKicker: null, retake: 0, receiver: null, shotBy: -1,
+    /** Sideways bend on a struck ball (-1..1) and the pattern's visual rotation. */
+    spin: 0, rot: 0,
   };
   const particles = [];
   for (let index = 0; index < PARTICLE_COUNT; index += 1) {
@@ -70,6 +77,10 @@ export function createWorld(random) {
     commentary: 'Kickoff!',
     commentaryTimer: 3,
     shake: 0,
+    /** Match facts for the panels: shots, shots on target and owned steps per team. */
+    stats: { shots: [0, 0], onTarget: [0, 0], possession: [0, 0] },
+    /** One entry per goal: { team, number, label } with the match-clock time it went in. */
+    scorers: [],
   };
 
   /** The way a team attacks this half: 1 toward the right goal, -1 toward the left. */
@@ -97,6 +108,18 @@ export function createWorld(random) {
     state.commentaryTimer = seconds;
   }
 
+  /** Pick one line from a table with the match's own random stream, so replays agree. */
+  function pick(lines) {
+    return lines[Math.floor(random() * lines.length)];
+  }
+
+  const SAVE_LINES = ['Saved! The keeper holds it.', 'What a stop from the keeper!', 'The keeper reads it all the way!', 'Strong hands — held at the second attempt.'];
+  const TIP_LINES = ['Saved! Tipped away!', 'The keeper gets fingertips to it!', 'Pushed away at full stretch!', 'Turned behind by the keeper!'];
+  const BLOCK_LINES = ['Blocked! Bodies on the line.', 'A brave block in the box!', 'Charged down at the last moment!', 'It cannons off a defender!'];
+  const WIDE_LINES = ['Wide! Past the post.', 'Just past the upright!', 'It flashes across the face of goal!', 'Off target — a let-off for the defence.'];
+  const NEAR_LINES = ['So close! Inches wide of the post!', 'Ooh! That had the keeper beaten!', 'A whisker away from the corner!'];
+  const TACKLE_LINES = ['wins it back!', 'crunches in and takes it!', 'nicks it away!', 'steps in — ball won!'];
+
   /** Put both teams in formation and the ball on the centre spot with the kickoff side's mid. */
   function setupKickoff(team) {
     state.kickoffTeam = team;
@@ -109,6 +132,7 @@ export function createWorld(random) {
       player.stun = 0;
       player.stamina = 1;
       player.dive = 0;
+      player.charge = 0;
       player.hold = 0;
       player.faceX = attackDir(player.team);
       player.faceY = 0;
@@ -152,6 +176,10 @@ export function createWorld(random) {
     state.shake = 0;
     state.phase = 'kickoff';
     state.phaseTimer = MATCH.kickoffPause;
+    state.stats = { shots: [0, 0], onTarget: [0, 0], possession: [0, 0] };
+    state.scorers = [];
+    ball.spin = 0;
+    ball.rot = 0;
     for (const particle of particles) particle.active = false;
     setupKickoff(0);
     say('Kickoff!', 2.5);
@@ -178,7 +206,7 @@ export function createWorld(random) {
     }
   }
 
-  function kickBall(player, targetX, targetY, speed, isShot) {
+  function kickBall(player, targetX, targetY, speed, isShot, spin) {
     const dx = targetX - ball.x;
     const dy = targetY - ball.y;
     const length = Math.hypot(dx, dy) || 1;
@@ -188,6 +216,7 @@ export function createWorld(random) {
     ball.lastKicker = player;
     ball.retake = BALL.retakeDelay;
     ball.shotBy = isShot ? player.team : -1;
+    ball.spin = spin === undefined ? 0 : spin;
     player.faceX = dx / length;
     player.faceY = dy / length;
     return EVENT_KICK;
@@ -218,19 +247,35 @@ export function createWorld(random) {
   function doPass(player) {
     const target = bestPassTarget(player);
     if (target === null) return 0;
-    // Lead the receiver a little: aim where they are running to, not where they stand.
-    const flight = distance(player.x, player.y, target.x, target.y) / BALL.passSpeed;
+    // Lead the receiver properly: aim where they will be when the ball arrives, and strike
+    // the pass as hard as its length asks — a five-yard layoff is cushioned, a switch is driven.
+    const dist = distance(player.x, player.y, target.x, target.y);
+    const speed = clamp(430 + dist * 0.62, BALL.passSpeedMin, BALL.passSpeedMax);
+    const flight = dist / speed;
     ball.receiver = target;
-    return kickBall(player, target.x + target.vx * flight * 0.7, target.y + target.vy * flight * 0.7, BALL.passSpeed, false);
+    return kickBall(player, target.x + target.vx * flight * 0.9, target.y + target.vy * flight * 0.9, speed, false);
   }
 
-  function doShoot(player, aimY) {
+  /**
+   * Strike at goal. `power` is 1 for the AI; the human's charged shot scales it from a placed
+   * effort (about 0.55) to a full-blooded one (about 1.2). Shots bend: the spin follows how
+   * far across goal the aim sits, so corners curl away from the keeper.
+   */
+  function doShoot(player, aimY, power) {
     const goalX = targetGoalX(player.team);
-    const targetY = aimY === null ? CENTRE_Y + (random() * 2 - 1) * PITCH.goalHalf * 0.62 : aimY;
+    let targetY = aimY === null ? CENTRE_Y + (random() * 2 - 1) * PITCH.goalHalf * 0.62 : aimY;
     ball.receiver = null;
     const dist = distance(player.x, player.y, goalX, CENTRE_Y);
-    const speed = clamp(BALL.shotSpeed * (0.72 + dist / 900), 520, BALL.shotSpeed);
-    return kickBall(player, goalX, targetY, speed, true);
+    if (aimY === null) {
+      // A struck ball is not a laser: the longer the shot, the wider its aim can wander, so
+      // some efforts flash past the post instead of testing the keeper every time.
+      targetY += (random() * 2 - 1) * clamp(dist / 7, 0, 68);
+    }
+    const strike = power === undefined ? 1 : power;
+    const speed = clamp(BALL.shotSpeed * (0.72 + dist / 900) * strike, 430, BALL.shotSpeed * 1.18);
+    const spin = clamp((targetY - CENTRE_Y) / PITCH.goalHalf, -1, 1) * (0.45 + random() * 0.35);
+    state.stats.shots[player.team] += 1;
+    return kickBall(player, goalX, targetY, speed, true, spin);
   }
 
   function nearestMate(team, x, y, roles) {
@@ -264,7 +309,7 @@ export function createWorld(random) {
       ball.vx = Math.cos(away) * 150;
       ball.vy = Math.sin(away) * 150;
       carrier.stun = PLAYER.stunTackled;
-      say(player.team === 0 ? 'Blue wins it back!' : 'Red wins it back!', 1.6);
+      say(`${player.team === 0 ? 'Blue' : 'Red'} ${pick(TACKLE_LINES)}`, 1.6);
       return EVENT_TACKLE;
     }
     player.stun = PLAYER.stunMissed;
@@ -323,7 +368,8 @@ export function createWorld(random) {
         && Math.sign(ball.vx) === -intoPitch && Math.abs(ball.vx) > KEEPER.diveSpeed) {
       const time = distBallGoal / Math.abs(ball.vx);
       const crossY = clamp(ball.y + ball.vy * time, PITCH.top + 12, PITCH.bottom - 12);
-      player.dive = 0.45;
+      player.dive = 0.5;
+      player.diveDirY = crossY >= player.y ? 1 : -1;
       wishMove(player, homeX, crossY, KEEPER.runSpeed * 1.55);
       return 0;
     }
@@ -339,10 +385,13 @@ export function createWorld(random) {
       }
     }
 
-    // Otherwise track the ball's line, shaded toward centre while it is far away.
+    // Otherwise patrol an arc in front of the goal: out and across toward the ball's side
+    // while it is far away, dropping back to the line and squaring up as it closes in.
     const shade = distBallGoal > 430 ? 0.55 : 0.92;
     const targetY = clamp(CENTRE_Y + (ball.y - CENTRE_Y) * shade, CENTRE_Y - PITCH.goalHalf - 16, CENTRE_Y + PITCH.goalHalf + 16);
-    const targetX = homeX + intoPitch * clamp((430 - distBallGoal) * 0.05, 0, 16);
+    const arcOut = clamp((distBallGoal - 150) / 700, 0, 1) * KEEPER.arcOut
+      + clamp((430 - distBallGoal) * 0.05, 0, 14);
+    const targetX = homeX + intoPitch * arcOut;
     wishMove(player, targetX, targetY, KEEPER.runSpeed);
     return 0;
   }
@@ -382,16 +431,33 @@ export function createWorld(random) {
     }
 
     if (carrier !== null && carrier.team === team) {
-      // A teammate has it: hold a shifted formation spot, the forward pushing highest.
+      // A teammate has it: offer a run worth passing to, blended with the formation spot so
+      // the shape stays varied. The forward leans toward a lane beyond the carrier, on the
+      // far side from where the carrier runs; the midfielder slides into the carrier's lane
+      // a step behind the play; the defender steps up to keep the side compact.
       const shiftX = (ball.x - CENTRE_X) * AI.ballShift;
       const shiftY = (ball.y - CENTRE_Y) * AI.ballShift;
       let tx = player.homeX + shiftX + dir * (player.role === 'fwd' ? 52 : 22);
       let ty = player.homeY + shiftY;
+      let cap = PLAYER.jogSpeed + 40;
+      if (player.role === 'fwd') {
+        const lane = carrier.y <= CENTRE_Y ? 1 : -1;
+        const runX = carrier.x + dir * 112;
+        const runY = clamp(carrier.y + lane * 96, PITCH.top + 44, PITCH.bottom - 44);
+        tx = (tx + runX) / 2;
+        ty = (ty + runY) / 2;
+        cap = PLAYER.runSpeed * 0.82;
+      } else if (player.role === 'mid') {
+        tx = (tx + (carrier.x - dir * 30)) / 2;
+        ty = (ty + carrier.y) / 2;
+        cap = PLAYER.runSpeed * 0.7;
+      }
       if (ball.receiver === player) {
         tx = ball.x + ball.vx * 0.22;
         ty = ball.y + ball.vy * 0.22;
+        cap = PLAYER.runSpeed;
       }
-      wishMove(player, tx, ty, PLAYER.jogSpeed + 40);
+      wishMove(player, tx, ty, cap);
       return 0;
     }
 
@@ -408,6 +474,24 @@ export function createWorld(random) {
         wishMove(player, carrier.x + (gx - carrier.x) * 0.34, carrier.y + (CENTRE_Y - carrier.y) * 0.2, PLAYER.runSpeed * 0.92);
         return tryTackle(player, dt);
       }
+      // The third man shades toward the opponents' most advanced player on his side of the
+      // pitch — halfway between his spot and a goal-side mark, so he narrows the through
+      // ball without abandoning his zone to chase it.
+      const gxForSort = ownGoalX(team);
+      const threat = players
+        .filter((p) => p.team === foe && p.role !== 'gk')
+        .sort((a, b) => Math.abs(a.x - gxForSort) - Math.abs(b.x - gxForSort))[0];
+      if (threat !== undefined && Math.sign(threat.y - CENTRE_Y) === Math.sign(player.homeY - CENTRE_Y)) {
+        const gx = ownGoalX(team);
+        const markX = threat.x + (gx - threat.x) * 0.16;
+        const markY = threat.y + (CENTRE_Y - threat.y) * 0.12;
+        const shiftX2 = (ball.x - CENTRE_X) * AI.ballShift;
+        const shiftY2 = (ball.y - CENTRE_Y) * AI.ballShift;
+        wishMove(player,
+          (player.homeX + shiftX2 + markX) / 2, (player.homeY + shiftY2 + markY) / 2,
+          PLAYER.jogSpeed + 50);
+        return 0;
+      }
       const shiftX = (ball.x - CENTRE_X) * AI.ballShift;
       const shiftY = (ball.y - CENTRE_Y) * AI.ballShift;
       wishMove(player, player.homeX + shiftX, player.homeY + shiftY, PLAYER.jogSpeed + 30);
@@ -418,6 +502,21 @@ export function createWorld(random) {
     if (ball.receiver === player) {
       wishMove(player, ball.x + ball.vx * 0.2, ball.y + ball.vy * 0.2, PLAYER.runSpeed);
       return 0;
+    }
+    // A long pass bound for an opponent: the nearest defender to the lane steps across its
+    // middle and may cut it out. Short passes are too quick to read, and he steps to the lane
+    // rather than chasing the ball itself — an interception is a chance, not a certainty.
+    if (ball.receiver !== null && ball.receiver.team === foe && ball.shotBy === -1) {
+      const laneX = (ball.x + ball.receiver.x) / 2;
+      const laneY = (ball.y + ball.receiver.y) / 2;
+      const laneLength = distance(ball.x, ball.y, ball.receiver.x, ball.receiver.y);
+      if (laneLength > 250 && distance(player.x, player.y, laneX, laneY) < 190) {
+        const interceptor = nearestMate(team, laneX, laneY, ['def', 'mid', 'fwd']);
+        if (interceptor === player) {
+          wishMove(player, laneX, laneY, PLAYER.runSpeed * 0.85 * effort);
+          return 0;
+        }
+      }
     }
     const chaser = nearestMate(team, ball.x, ball.y, ['def', 'mid', 'fwd']);
     if (chaser === player) {
@@ -444,12 +543,19 @@ export function createWorld(random) {
   function humanControl(player, human, dt) {
     const carrier = ball.owner;
     if (human.pass && carrier === player) return doPass(player);
-    if (human.shoot) {
-      if (carrier === player) {
+    if (carrier === player) {
+      // Holding the shoot key winds the shot up; letting go strikes it. A quick tap is a
+      // placed shot, a full hold a driven one — and the ring fills while you hold.
+      player.charge = Math.min(1, (human.shootHeld || 0) / PLAYER.chargeSeconds);
+      if (human.shootCharge !== null && human.shootCharge !== undefined) {
         const aimY = CENTRE_Y + human.moveY * PITCH.goalHalf * 0.85;
-        return doShoot(player, aimY);
+        const power = 0.55 + Math.min(1, human.shootCharge / PLAYER.chargeSeconds) * 0.65;
+        player.charge = 0;
+        return doShoot(player, aimY, power);
       }
-      return tryTackle(player, dt);
+    } else {
+      player.charge = 0;
+      if (human.shoot) return tryTackle(player, dt);
     }
     const length = Math.hypot(human.moveX, human.moveY);
     if (length === 0) {
@@ -479,7 +585,9 @@ export function createWorld(random) {
       else player.stamina = Math.min(PLAYER.staminaMax, player.stamina + PLAYER.staminaRegen * dt);
       player.sprinting = false;
 
-      const blend = Math.min(1, PLAYER.accel * dt / PLAYER.runSpeed);
+      // Exponential approach: a player spins up and settles smoothly instead of sliding at a
+      // fixed lerp, and a hard change of wish turns through the body, not around it.
+      const blend = 1 - Math.exp(-PLAYER.moveRate * dt);
       player.vx += (player.wishX - player.vx) * blend;
       player.vy += (player.wishY - player.vy) * blend;
       player.x += player.vx * dt;
@@ -518,10 +626,30 @@ export function createWorld(random) {
     state.phase = 'goal';
     state.phaseTimer = MATCH.goalPause;
     state.shake = 9;
+    // A goal is a shot on target by definition; a dribbled-in one counts as a shot too, so
+    // the stats panel never shows more on target than attempted.
+    if (ball.shotBy === scorer) {
+      state.stats.onTarget[scorer] += 1;
+    } else if (ball.shotBy === -1) {
+      state.stats.shots[scorer] += 1;
+      state.stats.onTarget[scorer] += 1;
+    }
+    const scorerPlayer = ball.lastKicker !== null && ball.lastKicker.team === scorer
+      ? ball.lastKicker
+      : nearestMate(scorer, ball.x, ball.y, ['def', 'mid', 'fwd']);
+    const totalSeconds = (state.half - 1) * MATCH.halfSeconds + state.clock;
+    const mm = Math.floor(totalSeconds / 60);
+    const ss = Math.floor(totalSeconds % 60);
+    state.scorers.push({
+      team: scorer,
+      number: scorerPlayer === null ? 0 : scorerPlayer.number,
+      label: `${mm}:${ss < 10 ? '0' : ''}${ss}`,
+    });
     const goalX = scorer === 0 ? targetGoalX(0) : targetGoalX(1);
     burst(goalX, ball.y, scorer);
     ball.owner = null;
     ball.shotBy = -1;
+    ball.spin = 0;
     // The call names the moment: an opener, a leveller, a lead, or a consolation.
     const name = scorer === 0 ? 'Blue' : 'Red';
     const mine = state.score[scorer];
@@ -550,10 +678,24 @@ export function createWorld(random) {
         ball.y = owner.y + owner.faceY * BALL.dribbleGap;
         ball.vx = owner.vx;
         ball.vy = owner.vy;
+        ball.rot = Math.atan2(owner.faceY, owner.faceX);
       }
     }
 
     if (ball.owner === null) {
+      // Spin bends a struck ball: rotate its flight a little each step, the bend fading as
+      // the pace drops, and roll the pattern by the distance travelled.
+      const flightSpeed = Math.hypot(ball.vx, ball.vy);
+      if (ball.spin !== 0 && flightSpeed > 60) {
+        const bend = ball.spin * BALL.curveRate * dt * Math.min(1, flightSpeed / BALL.shotSpeed);
+        const cos = Math.cos(bend);
+        const sin = Math.sin(bend);
+        const nvx = ball.vx * cos - ball.vy * sin;
+        ball.vy = ball.vx * sin + ball.vy * cos;
+        ball.vx = nvx;
+        ball.spin *= Math.pow(0.55, dt);
+      }
+      ball.rot += (flightSpeed * dt) / BALL.radius;
       ball.x += ball.vx * dt;
       ball.y += ball.vy * dt;
       const keep = Math.pow(BALL.keepPerSecond, dt);
@@ -562,6 +704,7 @@ export function createWorld(random) {
       if (Math.hypot(ball.vx, ball.vy) < 7) {
         ball.vx = 0;
         ball.vy = 0;
+        ball.spin = 0;
       }
       // The goal lines: inside the mouth it is a goal, outside it the ball stays in play.
       if (ball.x - BALL.radius < PITCH.left) {
@@ -569,8 +712,9 @@ export function createWorld(random) {
         ball.x = PITCH.left + BALL.radius;
         ball.vx = Math.abs(ball.vx) * 0.62;
         if (ball.shotBy !== -1) {
-          say('Wide! Past the post.', 1.8);
+          say(Math.abs(ball.y - CENTRE_Y) < PITCH.goalHalf + 30 ? pick(NEAR_LINES) : pick(WIDE_LINES), 1.8);
           ball.shotBy = -1;
+          ball.spin = 0;
           events |= EVENT_WIDE;
         }
       } else if (ball.x + BALL.radius > PITCH.right) {
@@ -578,8 +722,9 @@ export function createWorld(random) {
         ball.x = PITCH.right - BALL.radius;
         ball.vx = -Math.abs(ball.vx) * 0.62;
         if (ball.shotBy !== -1) {
-          say('Wide! Past the post.', 1.8);
+          say(Math.abs(ball.y - CENTRE_Y) < PITCH.goalHalf + 30 ? pick(NEAR_LINES) : pick(WIDE_LINES), 1.8);
           ball.shotBy = -1;
+          ball.spin = 0;
           events |= EVENT_WIDE;
         }
       }
@@ -603,10 +748,12 @@ export function createWorld(random) {
           ball.owner = player;
           ball.receiver = null;
           if (ball.shotBy !== -1 && ball.shotBy !== player.team) {
-            say('Saved! The keeper holds it.', 1.8);
+            if (player.role === 'gk') state.stats.onTarget[ball.shotBy] += 1;
+            say(player.role === 'gk' ? pick(SAVE_LINES) : pick(BLOCK_LINES), 1.8);
             events |= EVENT_SAVE;
           }
           ball.shotBy = -1;
+          ball.spin = 0;
           ball.vx = 0;
           ball.vy = 0;
           break;
@@ -620,9 +767,11 @@ export function createWorld(random) {
         ball.x = player.x + nx * (reach + 1);
         ball.y = player.y + ny * (reach + 1);
         if (ball.shotBy !== -1 && ball.shotBy !== player.team) {
-          say(player.role === 'gk' ? 'Saved! Tipped away!' : 'Blocked! Bodies on the line.', 1.8);
+          if (player.role === 'gk') state.stats.onTarget[ball.shotBy] += 1;
+          say(player.role === 'gk' ? pick(TIP_LINES) : pick(BLOCK_LINES), 1.8);
           events |= EVENT_SAVE;
           ball.shotBy = -1;
+          ball.spin = 0;
         }
         ball.receiver = null;
         break;
@@ -670,6 +819,7 @@ export function createWorld(random) {
   function playStep(dt, human) {
     let events = 0;
     state.clock += dt;
+    if (ball.owner !== null) state.stats.possession[ball.owner.team] += 1;
     if (state.clock >= MATCH.halfSeconds) {
       if (state.half === 1) {
         state.phase = 'halftime';

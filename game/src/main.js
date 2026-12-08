@@ -88,11 +88,14 @@ function createSound() {
 
 function runShot(name) {
   const scene = stageShot(name, world);
+  // A fixed number of paints: panel entrance animations count frames, so a staged frame is
+  // captured fully settled, and the same scene paints identically on every load.
+  const PAINTS = 40;
   let painted = 0;
   function paint() {
     renderer.draw(world.state, scene.screen, scene.best);
     painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
+    if (painted < PAINTS) requestAnimationFrame(paint);
     else window.__shotReady = true;
   }
   requestAnimationFrame(paint);
@@ -192,6 +195,7 @@ function runGame() {
         // Pass and shoot are one-shot presses: only the first step of the frame may use them.
         control.pass = false;
         control.shoot = false;
+        control.shootCharge = null;
       }
     } else {
       accumulator = 0;

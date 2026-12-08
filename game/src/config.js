@@ -44,6 +44,10 @@ export const PLAYER = {
   sprintSpeed: 292,
   /** How fast a player gets up to speed, and turns. */
   accel: 1500,
+  /** Exponential approach rate for velocity: higher is snappier, lower is glidey. */
+  moveRate: 10.5,
+  /** A charged shot reaches full power after this long holding the shoot key. */
+  chargeSeconds: 0.75,
   /** Sprinting drains this; walking refills it. An empty tank means no sprint. */
   staminaMax: 1,
   staminaDrain: 0.34,
@@ -57,6 +61,8 @@ export const KEEPER = {
   runSpeed: 268,
   /** How far off the line the keeper comes when the ball is loose and close. */
   rushDistance: 210,
+  /** Extra steps off the line the keeper takes along his arc when the ball is far and central. */
+  arcOut: 15,
   /** A shot faster than this and inside this range makes the keeper dive. */
   diveSpeed: 430,
   diveRange: 315,
@@ -70,7 +76,12 @@ export const BALL = {
   /** A touch softer than this just settles at the carrier's feet instead of bouncing off. */
   captureSpeed: 640,
   passSpeed: 540,
+  /** A pass is struck between these speeds: short ones are cushioned, long ones driven. */
+  passSpeedMin: 470,
+  passSpeedMax: 780,
   shotSpeed: 800,
+  /** How hard a spinning ball bends, as a turn rate in radians a second at full spin. */
+  curveRate: 1.35,
   /** The ball sits this far ahead of its carrier, in the direction they face. */
   dribbleGap: 24,
   /** After a kick the kicker cannot take the ball straight back for this long. */
@@ -81,7 +92,7 @@ export const AI = {
   /** How much of the ball's pull each formation spot feels: 0 holds shape, 1 chases the ball. */
   ballShift: 0.24,
   /** An opponent this close to the carrier makes the carrier look for a pass. */
-  pressRadius: 86,
+  pressRadius: 72,
   /** The carrier shoots when the goal is nearer than this and the angle is not hopeless. */
   shootRange: 350,
   /** Second half and chasing the game: the red team presses a step harder each time. */

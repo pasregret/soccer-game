@@ -20,6 +20,11 @@ const PAUSE = new Set(['KeyP', 'Escape']);
 export function createInput(target) {
   const held = { left: false, right: false, up: false, down: false, sprint: false };
   let actions = 0;
+  // The shoot key is also a charge: a tap tackles (or strikes at once), while holding it with
+  // the ball winds up a harder shot that fires on release. Times are event timestamps, so a
+  // release between frames still reports the true hold length.
+  let shootDownAt = null;
+  let shootCharge = null;
 
   window.addEventListener('keydown', (event) => {
     if (LEFT.has(event.code)) held.left = true;
@@ -30,7 +35,10 @@ export function createInput(target) {
     else if (PASS.has(event.code)) {
       if (!event.repeat) actions |= ACTION_PASS;
     } else if (SHOOT.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_SHOOT;
+      if (!event.repeat) {
+        actions |= ACTION_SHOOT;
+        if (shootDownAt === null) shootDownAt = event.timeStamp;
+      }
     } else if (CONFIRM.has(event.code)) {
       if (!event.repeat) actions |= ACTION_CONFIRM;
     } else if (PAUSE.has(event.code)) {
@@ -44,6 +52,10 @@ export function createInput(target) {
     else if (UP.has(event.code)) held.up = false;
     else if (DOWN.has(event.code)) held.down = false;
     else if (SPRINT.has(event.code)) held.sprint = false;
+    else if (SHOOT.has(event.code) && shootDownAt !== null) {
+      shootCharge = Math.max(0, (event.timeStamp - shootDownAt) / 1000);
+      shootDownAt = null;
+    }
   });
   // A key released while the tab is hidden never sends keyup: let go of everything on blur.
   window.addEventListener('blur', () => {
@@ -52,6 +64,8 @@ export function createInput(target) {
     held.up = false;
     held.down = false;
     held.sprint = false;
+    shootDownAt = null;
+    shootCharge = null;
   });
   target.addEventListener('pointerdown', () => {
     actions |= ACTION_CONFIRM;
@@ -65,12 +79,18 @@ export function createInput(target) {
     control() {
       const taken = actions & (ACTION_PASS | ACTION_SHOOT);
       actions &= ~(ACTION_PASS | ACTION_SHOOT);
+      const charge = shootCharge;
+      shootCharge = null;
       return {
         moveX: (held.right ? 1 : 0) - (held.left ? 1 : 0),
         moveY: (held.down ? 1 : 0) - (held.up ? 1 : 0),
         sprint: held.sprint,
         pass: (taken & ACTION_PASS) !== 0,
         shoot: (taken & ACTION_SHOOT) !== 0,
+        /** Seconds the shoot key has been held so far (0 when it is up). */
+        shootHeld: shootDownAt === null ? 0 : Math.max(0, (performance.now() - shootDownAt) / 1000),
+        /** Seconds the shoot key was held before this frame's release, or null if no release. */
+        shootCharge: charge,
       };
     },
     /** The menu presses (confirm, pause) since the last call, as ACTION_* flags. */
