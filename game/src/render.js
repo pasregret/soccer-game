@@ -102,7 +102,7 @@ export function createRenderer(canvas) {
     }
   }
 
-  function drawPitch() {
+  function drawPitch(state) {
     const stripeW = (PITCH.right - PITCH.left) / STRIPES;
     for (let index = 0; index < STRIPES; index += 1) {
       context.fillStyle = index % 2 === 0 ? PALETTE.grassA : PALETTE.grassB;
@@ -157,8 +157,12 @@ export function createRenderer(canvas) {
       else context.arc(spotX, CENTRE_Y, 62, Math.PI - arcReach, Math.PI + arcReach);
       context.stroke();
       // The net: a meshed box behind the line, its mouth open to the pitch, with a post at
-      // each end of the mouth standing proud of the line.
-      const netX = Math.min(lineX, lineX - side * PITCH.goalDepth);
+      // each end of the mouth standing proud of the line. For a breath after a goal the
+      // struck net still trembles from the ball that hit it.
+      const tremble = state && state.netHit > 0 && state.netSide === side
+        ? Math.sin(state.elapsed * 46) * 2.6 * state.netHit
+        : 0;
+      const netX = Math.min(lineX, lineX - side * PITCH.goalDepth) + tremble;
       context.fillStyle = 'rgba(240, 246, 250, 0.20)';
       context.fillRect(netX, CENTRE_Y - PITCH.goalHalf, PITCH.goalDepth, PITCH.goalHalf * 2);
       context.strokeStyle = 'rgba(240, 246, 250, 0.5)';
@@ -194,13 +198,15 @@ export function createRenderer(canvas) {
 
   function drawBall(state) {
     const ball = state.ball;
-    // The trail: older touches fade out behind a ball that is really travelling.
+    // The trail: older touches fade out behind a ball that is really travelling, and a
+    // struck shot — the ball with an owner in shotBy — drags a brighter wake than a pass.
     const speed = Math.hypot(ball.vx, ball.vy);
     if (ball.owner === null && speed > 240) {
+      const wake = ball.shotBy !== -1 ? 0.22 : 0.14;
       for (let index = 0; index < state.trail.length; index += 1) {
         const point = state.trail[(state.trailHead - index + state.trail.length * 2) % state.trail.length];
         const fade = 1 - index / state.trail.length;
-        context.fillStyle = `rgba(255, 255, 255, ${0.16 * fade})`;
+        context.fillStyle = `rgba(255, 255, 255, ${wake * fade})`;
         context.beginPath();
         context.arc(point.x, point.y, 8 * fade + 2, 0, Math.PI * 2);
         context.fill();
@@ -506,9 +512,80 @@ export function createRenderer(canvas) {
   const PAUSED_LINES = ['The match waits for you.'];
 
   function resultLine(state) {
+    const pens = state.shootout;
+    if (pens && pens.winner !== null) {
+      return pens.winner === 0
+        ? `Blue wins ${pens.score[0]}-${pens.score[1]} on penalties!`
+        : `Red wins ${pens.score[0]}-${pens.score[1]} on penalties.`;
+    }
     if (state.score[0] > state.score[1]) return 'Blue wins the match!';
     if (state.score[1] > state.score[0]) return 'Red takes it this time.';
     return 'Honours even — a draw.';
+  }
+
+  /**
+   * The shootout strip: the running penalty score under the scoreboard, a row of dots per
+   * side (gold for scored, dim red for saved or missed, hollow for still to come), and the
+   * markers only a human at the keys needs — the aim ring on the goal mouth when Blue is
+   * taking, the keeper's chosen lane when Blue is facing one.
+   */
+  function drawShootout(state) {
+    const pens = state.shootout;
+    const width = 560;
+    const x = (FIELD.width - width) / 2;
+    context.fillStyle = 'rgba(13, 20, 29, 0.88)';
+    context.beginPath();
+    context.roundRect(x, 70, width, 40, 8);
+    context.fill();
+    context.strokeStyle = PALETTE.gold;
+    context.lineWidth = 1.6;
+    context.stroke();
+    context.textBaseline = 'middle';
+    text('PENALTIES', x + 16, 91, 17, PALETTE.gold, 'left');
+    text(`${pens.score[0]} - ${pens.score[1]}`, CENTRE_X, 91, 22, PALETTE.text, 'center');
+    for (let team = 0; team < 2; team += 1) {
+      const total = Math.max(5, pens.taken[team] + (pens.turn === team && pens.sub !== 'pause' ? 1 : 0));
+      for (let index = 0; index < total; index += 1) {
+        const kick = pens.kicks.filter((entry) => entry.team === team)[index];
+        const cx = team === 0 ? x + 150 + index * 16 : x + width - 150 - (total - 1 - index) * 16;
+        context.beginPath();
+        context.arc(cx, 91, 6, 0, Math.PI * 2);
+        if (kick === undefined) {
+          context.strokeStyle = PALETTE.muted;
+          context.lineWidth = 1.4;
+          context.stroke();
+        } else {
+          context.fillStyle = kick.result === 'goal' ? PALETTE.gold : '#8a4a44';
+          context.fill();
+        }
+      }
+    }
+    if (pens.sub === 'aim' && pens.humanAiming) {
+      const aimY = CENTRE_Y + pens.aimOff;
+      context.strokeStyle = PALETTE.gold;
+      context.lineWidth = 3;
+      context.beginPath();
+      context.arc(PITCH.right - 3, aimY, 13, 0, Math.PI * 2);
+      context.stroke();
+      context.beginPath();
+      context.moveTo(PITCH.right - 3, aimY - 19);
+      context.lineTo(PITCH.right - 3, aimY + 19);
+      context.moveTo(PITCH.right - 16, aimY);
+      context.lineTo(PITCH.right + 10, aimY);
+      context.stroke();
+      text('↑ ↓ aim · shoot to strike', PITCH.right - 130, PITCH.top + 26, 16, PALETTE.gold, 'center');
+    }
+    if (pens.sub === 'aim' && pens.humanKeeping) {
+      const diveY = CENTRE_Y + pens.keeperOff;
+      context.fillStyle = PALETTE.gold;
+      context.beginPath();
+      context.moveTo(PITCH.right - 30, diveY - 9);
+      context.lineTo(PITCH.right - 30, diveY + 9);
+      context.lineTo(PITCH.right - 16, diveY);
+      context.closePath();
+      context.fill();
+      text('↑ ↓ pick your dive', PITCH.right - 130, PITCH.top + 26, 16, PALETTE.gold, 'center');
+    }
   }
 
   /** Paint one frame: crowd and pitch, the match, then the HUD or a panel for the screen. */
@@ -529,28 +606,32 @@ export function createRenderer(canvas) {
     }
     context.setTransform(view.scale, 0, 0, view.scale, view.x + shakeX * view.scale, view.y + shakeY * view.scale);
     drawCrowd(state);
-    drawPitch();
+    drawPitch(state);
     drawBall(state);
     drawPlayers(state, screen === SCREEN_PLAY);
     drawParticles(state);
     if (screen === SCREEN_TITLE) {
-      drawPanel('POCKET STRIKERS', [...TITLE_LINES, `Career wins: ${best}`], 'Press Enter to kick off', 52);
+      const diffLine = 'Difficulty: ' + [['amateur', 'Amateur'], ['pro', 'Pro'], ['legend', 'Legend']]
+        .map(([key, label]) => (state.difficulty === key ? `‹ ${label.toUpperCase()} ›` : label))
+        .join('    ');
+      drawPanel('POCKET STRIKERS', [...TITLE_LINES, diffLine, `Career wins: ${best}`],
+        'Enter to kick off · arrow keys choose difficulty', 52);
       return;
     }
     drawScoreboard(state);
+    if (state.phase === 'shootout' && state.shootout) drawShootout(state);
     drawBanner(state);
     drawTicker(state);
     if (screen === SCREEN_PAUSED) {
       drawPanel('Paused', PAUSED_LINES, 'Press P or Enter to resume', 44);
     } else if (screen === SCREEN_OVER) {
-      drawPanel('FULL TIME', [
+      const lines = [
         `Blue ${state.score[0]} - ${state.score[1]} Red`,
         resultLine(state),
-        statsLine(state),
-        possLine(state),
-        ...scorerLines(state, 2),
-        `Career wins: ${best}`,
-      ], 'Press Enter for a rematch', 48);
+      ];
+      if (state.shootout) lines.push(`Penalties ${state.shootout.score[0]} - ${state.shootout.score[1]}`);
+      lines.push(statsLine(state), possLine(state), ...scorerLines(state, 2), `Career wins: ${best}`);
+      drawPanel('FULL TIME', lines, 'Press Enter for a rematch', 48);
     }
   }
 

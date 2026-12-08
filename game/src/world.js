@@ -4,7 +4,7 @@
 // as bit flags, so the caller can react (sound, announcements) without the world knowing about
 // screens. The blue team is steered by the `human` control object when one is passed; with no
 // human (the screenshot scenes) the same AI steers both teams, so a staged match is a real one.
-import { AI, BALL, FORMATION, KEEPER, MATCH, PALETTE, PITCH, PLAYER } from './config.js';
+import { AI, BALL, DIFFICULTY, FORMATION, KEEPER, MATCH, PALETTE, PITCH, PLAYER } from './config.js';
 
 export const EVENT_GOAL = 1;
 export const EVENT_SAVE = 2;
@@ -60,6 +60,8 @@ export function createWorld(random) {
   }
   const trail = [];
   for (let index = 0; index < TRAIL_COUNT; index += 1) trail.push({ x: CENTRE_X, y: CENTRE_Y });
+  /** The squad backwards: play alternates which side moves first, step by step (see playStep). */
+  const playersRev = [...players].reverse();
 
   const state = {
     players, ball, particles, trail,
@@ -77,6 +79,15 @@ export function createWorld(random) {
     commentary: 'Kickoff!',
     commentaryTimer: 3,
     shake: 0,
+    /** Steps played this match: its parity deals the first move to each side in turn. */
+    tick: 0,
+    /** The shootout state while a drawn match is settled from the spot, else null. */
+    shootout: null,
+    /** The chosen difficulty ('amateur' | 'pro' | 'legend'); tunes the red side only. */
+    difficulty: 'pro',
+    /** The net ripple after a goal: 1 the moment the ball hits it, fading to 0. */
+    netHit: 0,
+    netSide: 0,
     /** Match facts for the panels: shots, shots on target and owned steps per team. */
     stats: { shots: [0, 0], onTarget: [0, 0], possession: [0, 0] },
     /** One entry per goal: { team, number, label } with the match-clock time it went in. */
@@ -174,6 +185,9 @@ export function createWorld(random) {
     state.lastScorer = -1;
     state.active = 2;
     state.shake = 0;
+    state.tick = 1;
+    state.shootout = null;
+    state.netHit = 0;
     state.phase = 'kickoff';
     state.phaseTimer = MATCH.kickoffPause;
     state.stats = { shots: [0, 0], onTarget: [0, 0], possession: [0, 0] };
@@ -269,7 +283,7 @@ export function createWorld(random) {
     if (aimY === null) {
       // A struck ball is not a laser: the longer the shot, the wider its aim can wander, so
       // some efforts flash past the post instead of testing the keeper every time.
-      targetY += (random() * 2 - 1) * clamp(dist / 7, 0, 68);
+      targetY += (random() * 2 - 1) * clamp(dist / 7, 0, 72) * aiTune(player.team).aim;
     }
     const strike = power === undefined ? 1 : power;
     const speed = clamp(BALL.shotSpeed * (0.72 + dist / 900) * strike, 430, BALL.shotSpeed * 1.18);
@@ -316,16 +330,29 @@ export function createWorld(random) {
     return 0;
   }
 
-  /** How much harder red works: a step up after the break, another when chasing the game. */
-  function redEffort() {
-    let effort = 1;
-    if (state.half === 2) effort += AI.pressBoost;
-    if (state.score[1] < state.score[0]) effort += AI.pressBoost;
-    return effort;
+  /**
+   * How hard a side works: both step up after the break, and whichever side is chasing the
+   * game presses a step harder. It used to be red alone who got this lift — with the step
+   * order biased the other way the two wrongs roughly cancelled, but once the order was
+   * dealt fairly the lift showed for what it was: a handicap. Now it is every side's.
+   */
+  const NEUTRAL_TUNE = { speed: 1, decide: 1, aim: 1 };
+
+  /** The difficulty tuning for a side: red carries the chosen level, blue is always neutral. */
+  function aiTune(team) {
+    if (team !== 1) return NEUTRAL_TUNE;
+    return DIFFICULTY[state.difficulty] ?? NEUTRAL_TUNE;
   }
 
   function teamEffort(team) {
-    return team === 1 ? redEffort() : 1;
+    let effort = 1;
+    if (state.half === 2) effort += AI.pressBoost;
+    const deficit = state.score[1 - team] - state.score[team];
+    if (deficit > 0) effort += AI.pressBoost;
+    // A side three down is not beaten yet, it is angry: the chase doubles, which keeps
+    // runaway scorelines the exception rather than a habit of the sim.
+    if (deficit >= 3) effort += AI.pressBoost;
+    return effort;
   }
 
   /** Steer one player toward a point at a capped speed; returns nothing, sets a wish velocity. */
@@ -345,6 +372,7 @@ export function createWorld(random) {
 
   function keeperControl(player, dt) {
     const foe = 1 - player.team;
+    const kSpeed = aiTune(player.team).speed;
     const goalX = ownGoalX(player.team);
     const intoPitch = attackDir(player.team);
     const homeX = goalX + intoPitch * 22;
@@ -370,7 +398,7 @@ export function createWorld(random) {
       const crossY = clamp(ball.y + ball.vy * time, PITCH.top + 12, PITCH.bottom - 12);
       player.dive = 0.5;
       player.diveDirY = crossY >= player.y ? 1 : -1;
-      wishMove(player, homeX, crossY, KEEPER.runSpeed * 1.55);
+      wishMove(player, homeX, crossY, KEEPER.runSpeed * 1.55 * kSpeed);
       return 0;
     }
 
@@ -380,7 +408,7 @@ export function createWorld(random) {
       const nearestFoe = nearestMate(foe, ball.x, ball.y, null);
       const dFoe = nearestFoe === null ? Infinity : distance(nearestFoe.x, nearestFoe.y, ball.x, ball.y);
       if (dMe < KEEPER.rushDistance && dMe < dFoe) {
-        wishMove(player, ball.x, ball.y, KEEPER.runSpeed);
+        wishMove(player, ball.x, ball.y, KEEPER.runSpeed * kSpeed);
         return 0;
       }
     }
@@ -392,7 +420,7 @@ export function createWorld(random) {
     const arcOut = clamp((distBallGoal - 150) / 700, 0, 1) * KEEPER.arcOut
       + clamp((430 - distBallGoal) * 0.05, 0, 14);
     const targetX = homeX + intoPitch * arcOut;
-    wishMove(player, targetX, targetY, KEEPER.runSpeed);
+    wishMove(player, targetX, targetY, KEEPER.runSpeed * kSpeed);
     return 0;
   }
 
@@ -402,6 +430,7 @@ export function createWorld(random) {
     const foe = 1 - team;
     const dir = attackDir(team);
     const effort = teamEffort(team);
+    const tune = aiTune(team);
     const carrier = ball.owner;
     player.decide -= dt;
 
@@ -411,7 +440,7 @@ export function createWorld(random) {
       const presser = nearestMate(foe, player.x, player.y, null);
       const pressDist = presser === null ? Infinity : distance(presser.x, presser.y, player.x, player.y);
       if (player.decide <= 0) {
-        player.decide = 0.26 + random() * 0.22;
+        player.decide = (0.26 + random() * 0.22) * tune.decide;
         if (distGoal < AI.shootRange && Math.abs(player.y - CENTRE_Y) < 265) {
           return doShoot(player, null);
         }
@@ -426,7 +455,7 @@ export function createWorld(random) {
         ty = player.y + (player.y >= presser.y ? 66 : -66);
         tx = player.x + dir * 120;
       }
-      wishMove(player, tx, ty, PLAYER.runSpeed * 0.94 * effort);
+      wishMove(player, tx, ty, PLAYER.runSpeed * 0.94 * effort * tune.speed);
       return 0;
     }
 
@@ -466,7 +495,7 @@ export function createWorld(random) {
       const mates = players.filter((p) => p.team === team && p.role !== 'gk')
         .sort((a, b) => distance(a.x, a.y, carrier.x, carrier.y) - distance(b.x, b.y, carrier.x, carrier.y));
       if (mates[0] === player) {
-        wishMove(player, carrier.x + carrier.vx * 0.16, carrier.y + carrier.vy * 0.16, PLAYER.runSpeed * effort);
+        wishMove(player, carrier.x + carrier.vx * 0.16, carrier.y + carrier.vy * 0.16, PLAYER.runSpeed * effort * tune.speed);
         return tryTackle(player, dt);
       }
       if (mates[1] === player) {
@@ -513,14 +542,14 @@ export function createWorld(random) {
       if (laneLength > 250 && distance(player.x, player.y, laneX, laneY) < 190) {
         const interceptor = nearestMate(team, laneX, laneY, ['def', 'mid', 'fwd']);
         if (interceptor === player) {
-          wishMove(player, laneX, laneY, PLAYER.runSpeed * 0.85 * effort);
+          wishMove(player, laneX, laneY, PLAYER.runSpeed * 0.85 * effort * tune.speed);
           return 0;
         }
       }
     }
     const chaser = nearestMate(team, ball.x, ball.y, ['def', 'mid', 'fwd']);
     if (chaser === player) {
-      wishMove(player, ball.x + ball.vx * 0.18, ball.y + ball.vy * 0.18, PLAYER.runSpeed * effort);
+      wishMove(player, ball.x + ball.vx * 0.18, ball.y + ball.vy * 0.18, PLAYER.runSpeed * effort * tune.speed);
       return 0;
     }
     // A loose ball right in front of your own goal is everybody's business: the next nearest
@@ -647,6 +676,8 @@ export function createWorld(random) {
     });
     const goalX = scorer === 0 ? targetGoalX(0) : targetGoalX(1);
     burst(goalX, ball.y, scorer);
+    state.netHit = 1;
+    state.netSide = goalX === PITCH.left ? -1 : 1;
     ball.owner = null;
     ball.shotBy = -1;
     ball.spin = 0;
@@ -684,10 +715,13 @@ export function createWorld(random) {
 
     if (ball.owner === null) {
       // Spin bends a struck ball: rotate its flight a little each step, the bend fading as
-      // the pace drops, and roll the pattern by the distance travelled.
+      // the pace drops, and roll the pattern by the distance travelled. The turn is signed
+      // by the direction of travel: screen y runs downward, so one fixed rotation bends a
+      // rightward shot toward its corner and a leftward shot back toward the keeper — the
+      // same strike was worth more at one end than the other until the sign was dealt in.
       const flightSpeed = Math.hypot(ball.vx, ball.vy);
       if (ball.spin !== 0 && flightSpeed > 60) {
-        const bend = ball.spin * BALL.curveRate * dt * Math.min(1, flightSpeed / BALL.shotSpeed);
+        const bend = ball.spin * BALL.curveRate * dt * Math.min(1, flightSpeed / BALL.shotSpeed) * Math.sign(ball.vx);
         const cos = Math.cos(bend);
         const sin = Math.sin(bend);
         const nvx = ball.vx * cos - ball.vy * sin;
@@ -737,8 +771,12 @@ export function createWorld(random) {
       }
 
       // A touch: a slow ball is gathered, a fast one is blocked away — keepers get a bigger reach.
+      // The touch is offered in the opposite order to the one playStep just used: the side
+      // that decided second this step reaches the ball first, so the step's two advantages
+      // are split between the teams instead of stacking on one.
       const speed = Math.hypot(ball.vx, ball.vy);
-      for (const player of players) {
+      const touchOrder = state.tick % 2 === 0 ? playersRev : players;
+      for (const player of touchOrder) {
         if (player.stun > 0) continue;
         if (player === ball.lastKicker && ball.retake > 0) continue;
         const reach = PLAYER.radius + BALL.radius + (player.dive > 0 ? KEEPER.diveReach : 0);
@@ -827,13 +865,20 @@ export function createWorld(random) {
         say('Half time.', MATCH.halfPause);
         return EVENT_WHISTLE;
       }
+      if (state.score[0] === state.score[1]) return startShootout(human);
       state.phase = 'fulltime';
       say('Full time!', 4);
       return EVENT_WHISTLE;
     }
 
     pickActive();
-    for (const player of players) {
+    // Whoever is processed first in a step decides before the other side can tackle him, so
+    // a fixed order quietly hands one team the ball all match long (measured: the side moving
+    // second was tackled twice as often and barely shot). The order alternates with the step
+    // count instead — each side moves first on its own steps, and neither is favoured.
+    state.tick += 1;
+    const order = state.tick % 2 === 0 ? players : playersRev;
+    for (const player of order) {
       player.wishX = 0;
       player.wishY = 0;
       player.sprinting = false;
@@ -882,6 +927,7 @@ export function createWorld(random) {
     state.elapsed += dt;
     if (state.commentaryTimer > 0) state.commentaryTimer -= dt;
     if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 16);
+    if (state.netHit > 0) state.netHit = Math.max(0, state.netHit - dt * 1.1);
     for (const particle of particles) {
       if (!particle.active) continue;
       particle.life -= dt;
@@ -931,6 +977,8 @@ export function createWorld(random) {
         say('Second half!', 2);
         events |= EVENT_WHISTLE;
       }
+    } else if (state.phase === 'shootout') {
+      events |= shootoutStep(dt, human);
     }
     // 'fulltime': nothing moves but the particles and the clock of the day.
     return events;
@@ -941,6 +989,255 @@ export function createWorld(random) {
     const dir = half === 1 ? (player.team === 0 ? 1 : -1) : (player.team === 0 ? -1 : 1);
     const x = dir > 0 ? PITCH.left + spot.x * PITCH_W : PITCH.right - spot.x * PITCH_W;
     return { x, y: PITCH.top + spot.y * PITCH_H };
+  }
+
+  // ---- The penalty shootout ------------------------------------------------
+  // A drawn match is settled from the spot: five kicks each, then sudden death, all of them
+  // at the right-hand goal. Shooter and keeper each pick a lane of the mouth — top, middle
+  // or bottom — and the kick's fate is settled the moment it is struck, then played out in
+  // the open (the flight, the dive, the deflection), so what is drawn is what was decided.
+  // The human, when there is one, aims Blue's kicks and dives for Blue's keeper with the
+  // arrow keys; with no human the seeded stream picks both sides, so a staged shootout in
+  // the screenshot scenes plays itself out unaided.
+  const SO_LANES = [-52, 0, 52];
+  const SO_TAKERS = [3, 2, 1];
+
+  function startShootout(human) {
+    state.shootout = {
+      score: [0, 0],
+      kicks: [],
+      turn: 0,
+      taken: [0, 0],
+      sub: 'aim',
+      timer: 0,
+      taker: null,
+      keeper: null,
+      aimOff: 0,
+      keeperOff: 0,
+      outcome: null,
+      settled: false,
+      winner: null,
+      humanAiming: false,
+      humanKeeping: false,
+    };
+    state.phase = 'shootout';
+    say('All square — the match goes to penalties!', 2.6);
+    soSetupKick(human);
+    return EVENT_WHISTLE;
+  }
+
+  function soSetupKick(human) {
+    const so = state.shootout;
+    const team = so.turn;
+    const spot = SO_TAKERS[so.taken[team] % SO_TAKERS.length];
+    so.taker = players[team * 4 + spot];
+    so.keeper = players[(1 - team) * 4];
+    ball.owner = null;
+    ball.lastKicker = null;
+    ball.receiver = null;
+    ball.shotBy = -1;
+    ball.spin = 0;
+    ball.vx = 0;
+    ball.vy = 0;
+    ball.x = PITCH.right - PITCH.penaltySpot;
+    ball.y = CENTRE_Y;
+    so.taker.x = ball.x - 30;
+    so.taker.y = CENTRE_Y + 6;
+    so.taker.vx = 0;
+    so.taker.vy = 0;
+    so.taker.faceX = 1;
+    so.taker.faceY = 0;
+    so.taker.stun = 0;
+    so.taker.dive = 0;
+    so.taker.charge = 0;
+    so.keeper.x = PITCH.right - 8;
+    so.keeper.y = CENTRE_Y;
+    so.keeper.vx = 0;
+    so.keeper.vy = 0;
+    so.keeper.faceX = -1;
+    so.keeper.faceY = 0;
+    so.keeper.stun = 0;
+    so.keeper.dive = 0;
+    so.keeper.hold = 0;
+    // Everyone else waits around the centre circle, as the laws ask.
+    let ring = 0;
+    for (const player of players) {
+      if (player === so.taker || player === so.keeper) continue;
+      const angle = (ring / 6) * Math.PI * 2 + 0.4;
+      player.x = CENTRE_X + Math.cos(angle) * 96;
+      player.y = CENTRE_Y + Math.sin(angle) * 60;
+      player.vx = 0;
+      player.vy = 0;
+      player.stun = 0;
+      player.dive = 0;
+      ring += 1;
+    }
+    state.active = players.indexOf(so.taker);
+    so.aimOff = 0;
+    so.keeperOff = 0;
+    so.outcome = null;
+    so.settled = false;
+    so.sub = 'aim';
+    so.timer = 0;
+    so.humanAiming = human !== null && so.taker.team === 0;
+    so.humanKeeping = human !== null && so.keeper.team === 0;
+  }
+
+  function soLaneFromInput(moveY) {
+    return moveY < -0.3 ? SO_LANES[0] : moveY > 0.3 ? SO_LANES[2] : SO_LANES[1];
+  }
+
+  /** Corners are the scoring lanes: the stream favours them, at the price of the odd miss. */
+  function soPickLane() {
+    const roll = random();
+    if (roll < 0.38) return SO_LANES[0];
+    if (roll < 0.62) return SO_LANES[1];
+    return SO_LANES[2];
+  }
+
+  function soStrike(human) {
+    const so = state.shootout;
+    const humanShooter = human !== null && so.taker.team === 0;
+    const humanKeeper = human !== null && so.keeper.team === 0;
+    const lane = humanShooter ? so.aimOff : soPickLane();
+    const shotOff = lane + (random() * 2 - 1) * (humanShooter ? 6 : 14);
+    if (!humanKeeper) {
+      // The keeper reads the shooter's lane two times in five; otherwise he guesses one of
+      // the other two, and even a read is placed with a little slop.
+      let keeperLane;
+      if (random() < 0.42) keeperLane = lane;
+      else {
+        const others = SO_LANES.filter((value) => value !== lane);
+        keeperLane = others[Math.floor(random() * others.length)];
+      }
+      so.keeperOff = keeperLane + (random() * 2 - 1) * 8;
+    }
+    so.aimOff = shotOff;
+    let outcome;
+    if (Math.abs(shotOff) > PITCH.goalHalf - 8) {
+      outcome = 'miss';
+    } else {
+      const gap = Math.abs(shotOff - so.keeperOff);
+      const saveChance = gap < 30 ? 0.82 : gap < 55 ? 0.3 : 0.04;
+      outcome = random() < saveChance ? 'saved' : 'goal';
+    }
+    so.outcome = outcome;
+    // Struck: the ball reaches the line in about a third of a second, the keeper launches
+    // himself at the lane he chose, and the taker follows through toward the spot.
+    const flightTime = 0.3;
+    ball.vx = (PITCH.right + 16 - ball.x) / flightTime;
+    ball.vy = (CENTRE_Y + shotOff - ball.y) / flightTime;
+    ball.lastKicker = so.taker;
+    so.taker.faceX = 1;
+    so.taker.faceY = shotOff / 220;
+    so.keeper.dive = 0.55;
+    so.keeper.diveDirY = so.keeperOff > 4 ? 1 : so.keeperOff < -4 ? -1 : (shotOff >= 0 ? 1 : -1);
+    so.sub = 'flight';
+    so.timer = flightTime + 0.25;
+    return EVENT_KICK;
+  }
+
+  function soResolve() {
+    const so = state.shootout;
+    const team = so.turn;
+    const name = team === 0 ? 'Blue' : 'Red';
+    so.kicks.push({ team, result: so.outcome });
+    so.taken[team] += 1;
+    let events = 0;
+    if (so.outcome === 'goal') {
+      so.score[team] += 1;
+      say(`${name} scores! Penalties ${so.score[0]}-${so.score[1]}.`, 1.6);
+      events |= EVENT_GOAL;
+    } else if (so.outcome === 'saved') {
+      say(`Saved! Penalties ${so.score[0]}-${so.score[1]}.`, 1.6);
+      events |= EVENT_SAVE;
+    } else {
+      say(`Wide of the post! Penalties ${so.score[0]}-${so.score[1]}.`, 1.6);
+      events |= EVENT_WIDE;
+    }
+    so.sub = 'pause';
+    so.timer = 1.15;
+    return events;
+  }
+
+  /** The winner once the kicks left cannot change it, else null: regulation, then sudden death. */
+  function soWinner() {
+    const so = state.shootout;
+    const [a, b] = so.score;
+    const [ta, tb] = so.taken;
+    if (ta <= 5 && tb <= 5) {
+      if (a > b + (5 - tb)) return 0;
+      if (b > a + (5 - ta)) return 1;
+      if (ta === 5 && tb === 5 && a !== b) return a > b ? 0 : 1;
+      return null;
+    }
+    if (ta === tb && a !== b) return a > b ? 0 : 1;
+    return null;
+  }
+
+  function shootoutStep(dt, human) {
+    const so = state.shootout;
+    let events = 0;
+    for (const player of players) {
+      player.wishX = 0;
+      player.wishY = 0;
+      player.sprinting = false;
+    }
+    if (so.sub === 'aim') {
+      so.timer += dt;
+      const humanShooter = human !== null && so.taker.team === 0;
+      const humanKeeper = human !== null && so.keeper.team === 0;
+      so.humanAiming = humanShooter;
+      so.humanKeeping = humanKeeper;
+      if (humanShooter) so.aimOff = soLaneFromInput(human.moveY);
+      if (humanKeeper) so.keeperOff = soLaneFromInput(human.moveY);
+      const ready = humanShooter
+        ? human.shoot || human.pass || so.timer > 5
+        : so.timer > (humanKeeper ? 1.0 : 0.7);
+      if (ready) events |= soStrike(human);
+    } else if (so.sub === 'flight') {
+      so.timer -= dt;
+      wishMove(so.keeper, PITCH.right - 8, CENTRE_Y + so.keeperOff, KEEPER.runSpeed * 1.7);
+      ball.x += ball.vx * dt;
+      ball.y += ball.vy * dt;
+      ball.rot += (Math.hypot(ball.vx, ball.vy) * dt) / BALL.radius;
+      if (so.outcome === 'saved' && !so.settled && ball.x > so.keeper.x - 30) {
+        ball.vx = -170;
+        ball.vy = so.aimOff >= so.keeperOff ? 250 : -250;
+        so.settled = true;
+      }
+      if (so.outcome === 'goal' && !so.settled && ball.x > PITCH.right - 4) {
+        burst(PITCH.right, ball.y, so.turn);
+        state.netHit = 1;
+        state.netSide = 1;
+        state.shake = 5;
+        so.settled = true;
+      }
+      ball.x = Math.min(ball.x, PITCH.right + PITCH.goalDepth - 4);
+      if (so.timer <= 0) events |= soResolve();
+    } else {
+      // The pause between kicks: a scored ball settles in the net, a saved one rolls away.
+      so.timer -= dt;
+      ball.x += ball.vx * dt;
+      ball.y += ball.vy * dt;
+      ball.vx *= Math.pow(0.2, dt);
+      ball.vy *= Math.pow(0.2, dt);
+      ball.x = Math.min(ball.x, PITCH.right + PITCH.goalDepth - 4);
+      if (so.timer <= 0) {
+        const winner = soWinner();
+        if (winner !== null) {
+          so.winner = winner;
+          state.phase = 'fulltime';
+          say(`${winner === 0 ? 'Blue' : 'Red'} wins the shootout ${so.score[0]}-${so.score[1]}!`, 4.5);
+          events |= EVENT_WHISTLE;
+        } else {
+          so.turn = 1 - so.turn;
+          soSetupKick(human);
+        }
+      }
+    }
+    movePlayers(dt);
+    return events;
   }
 
   reset();

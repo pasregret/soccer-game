@@ -6,6 +6,11 @@ export const ACTION_PASS = 1;
 export const ACTION_SHOOT = 2;
 export const ACTION_CONFIRM = 4;
 export const ACTION_PAUSE = 8;
+/** One-shot direction taps, for stepping through menu choices (the title's difficulty). */
+export const ACTION_UP = 16;
+export const ACTION_DOWN = 32;
+export const ACTION_LEFT = 64;
+export const ACTION_RIGHT = 128;
 
 const LEFT = new Set(['ArrowLeft', 'KeyA']);
 const RIGHT = new Set(['ArrowRight', 'KeyD']);
@@ -27,10 +32,19 @@ export function createInput(target) {
   let shootCharge = null;
 
   window.addEventListener('keydown', (event) => {
-    if (LEFT.has(event.code)) held.left = true;
-    else if (RIGHT.has(event.code)) held.right = true;
-    else if (UP.has(event.code)) held.up = true;
-    else if (DOWN.has(event.code)) held.down = true;
+    if (LEFT.has(event.code)) {
+      held.left = true;
+      if (!event.repeat) actions |= ACTION_LEFT;
+    } else if (RIGHT.has(event.code)) {
+      held.right = true;
+      if (!event.repeat) actions |= ACTION_RIGHT;
+    } else if (UP.has(event.code)) {
+      held.up = true;
+      if (!event.repeat) actions |= ACTION_UP;
+    } else if (DOWN.has(event.code)) {
+      held.down = true;
+      if (!event.repeat) actions |= ACTION_DOWN;
+    }
     else if (SPRINT.has(event.code)) held.sprint = true;
     else if (PASS.has(event.code)) {
       if (!event.repeat) actions |= ACTION_PASS;
@@ -93,10 +107,11 @@ export function createInput(target) {
         shootCharge: charge,
       };
     },
-    /** The menu presses (confirm, pause) since the last call, as ACTION_* flags. */
+    /** The menu presses (confirm, pause, direction taps) since the last call, as flags. */
     takeActions() {
-      const taken = actions & (ACTION_CONFIRM | ACTION_PAUSE);
-      actions &= ~(ACTION_CONFIRM | ACTION_PAUSE);
+      const mask = ACTION_CONFIRM | ACTION_PAUSE | ACTION_UP | ACTION_DOWN | ACTION_LEFT | ACTION_RIGHT;
+      const taken = actions & mask;
+      actions &= ~mask;
       return taken;
     },
   };

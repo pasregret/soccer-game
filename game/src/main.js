@@ -8,7 +8,7 @@
 import { BEST_KEY, STEP } from './config.js';
 import { createRandom } from './random.js';
 import { createWorld, EVENT_GOAL, EVENT_KICK, EVENT_SAVE, EVENT_TACKLE, EVENT_WHISTLE } from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
+import { ACTION_CONFIRM, ACTION_DOWN, ACTION_LEFT, ACTION_PAUSE, ACTION_RIGHT, ACTION_UP, createInput } from './input.js';
 import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 import { stageShot } from './shots.js';
 
@@ -83,6 +83,33 @@ function createSound() {
     save() { blip(320, 0.12, 'sine', 0.07, 190); },
     goal() { blip(520, 0.34, 'triangle', 0.1, 880); },
     whistle() { blip(2200, 0.16, 'square', 0.03); },
+    /** The crowd rising: a breath of shaped noise through a band filter, swelling and falling. */
+    swell() {
+      const audio = ensure();
+      if (audio === null || audio.state === 'suspended') return;
+      try {
+        const length = Math.floor(audio.sampleRate * 0.8);
+        const buffer = audio.createBuffer(1, length, audio.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let index = 0; index < length; index += 1) {
+          data[index] = (Math.random() * 2 - 1) * (1 - index / length);
+        }
+        const source = audio.createBufferSource();
+        source.buffer = buffer;
+        const filter = audio.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.value = 850;
+        filter.Q.value = 0.5;
+        const amp = audio.createGain();
+        amp.gain.setValueAtTime(0.0001, audio.currentTime);
+        amp.gain.exponentialRampToValueAtTime(0.13, audio.currentTime + 0.12);
+        amp.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.8);
+        source.connect(filter).connect(amp).connect(audio.destination);
+        source.start();
+      } catch {
+        // A silent crowd is still a crowd.
+      }
+    },
   };
 }
 
@@ -101,6 +128,9 @@ function runShot(name) {
   requestAnimationFrame(paint);
 }
 
+const DIFF_ORDER = ['amateur', 'pro', 'legend'];
+const DIFF_NAMES = { amateur: 'Amateur', pro: 'Pro', legend: 'Legend' };
+
 function runGame() {
   const input = createInput(canvas);
   const sound = createSound();
@@ -109,6 +139,9 @@ function runGame() {
   let countedWin = false;
   let accumulator = 0;
   let last = performance.now();
+  let diffIndex = DIFF_ORDER.indexOf(world.state.difficulty);
+  /** Frames of slow motion left after a goal: the celebration runs at a third of the pace. */
+  let slowmoFrames = 0;
 
   function announce(message) {
     status.textContent = message;
@@ -126,12 +159,19 @@ function runGame() {
   function finishMatch() {
     screen = SCREEN_OVER;
     const state = world.state;
-    if (state.score[0] > state.score[1] && !countedWin) {
+    const blueWon = state.score[0] > state.score[1]
+      || (state.shootout !== null && state.shootout.winner === 0);
+    if (blueWon && !countedWin) {
       wins += 1;
       countedWin = true;
       saveWins(wins);
     }
-    announce(`Full time. Blue ${state.score[0]}, Red ${state.score[1]}. Career wins ${wins}.`);
+    if (state.shootout !== null) {
+      const pens = state.shootout;
+      announce(`Full time, level at ${state.score[0]}-${state.score[1]}. Blue ${pens.winner === 0 ? 'wins' : 'loses'} the shootout ${pens.score[0]} to ${pens.score[1]}. Career wins ${wins}.`);
+    } else {
+      announce(`Full time. Blue ${state.score[0]}, Red ${state.score[1]}. Career wins ${wins}.`);
+    }
   }
 
   let lastPhase = world.state.phase;
@@ -139,8 +179,24 @@ function runGame() {
 
   function react(events) {
     const state = world.state;
+    if (state.phase === 'shootout' && state.shootout !== null) {
+      // Penalty kicks have their own score to call; the match score stays level throughout.
+      const pens = state.shootout;
+      if (events & EVENT_GOAL) {
+        sound.goal();
+        sound.swell();
+        announce(`Penalty scored! Penalties Blue ${pens.score[0]}, Red ${pens.score[1]}.`);
+      } else if (events & EVENT_SAVE) {
+        sound.save();
+        announce(`Penalty saved! Penalties Blue ${pens.score[0]}, Red ${pens.score[1]}.`);
+      }
+      if (events & EVENT_WHISTLE) sound.whistle();
+      return;
+    }
     if (events & EVENT_GOAL) {
       sound.goal();
+      sound.swell();
+      slowmoFrames = 50;
       announce(state.lastScorer === 0
         ? `Goal for Blue! Blue ${state.score[0]}, Red ${state.score[1]}.`
         : `Goal for Red! Blue ${state.score[0]}, Red ${state.score[1]}.`);
@@ -152,7 +208,17 @@ function runGame() {
     } else if (events & EVENT_KICK) {
       sound.kick();
     }
-    if (events & EVENT_WHISTLE && state.phase === 'play') sound.whistle();
+    if (events & EVENT_WHISTLE) {
+      // The whistle marks every turn: kickoffs, the break, the shootout's start, and a
+      // three-blast full time.
+      if (state.phase === 'play' || state.phase === 'halftime' || state.phase === 'shootout') {
+        sound.whistle();
+      } else if (state.phase === 'fulltime') {
+        sound.whistle();
+        window.setTimeout(() => sound.whistle(), 190);
+        window.setTimeout(() => sound.whistle(), 400);
+      }
+    }
     // The turns of the match are announced too, as the world's phase moves under the play.
     if (state.phase !== lastPhase || state.half !== lastHalf) {
       if (state.phase === 'halftime') announce(`Half time. Blue ${state.score[0]}, Red ${state.score[1]}.`);
@@ -164,6 +230,14 @@ function runGame() {
 
   function handleActions() {
     const actions = input.takeActions();
+    if (screen === SCREEN_TITLE && (actions & (ACTION_UP | ACTION_DOWN | ACTION_LEFT | ACTION_RIGHT))) {
+      // Step the difficulty choice; the world carries it into the next match (red's tuning).
+      if (actions & (ACTION_UP | ACTION_LEFT)) diffIndex = Math.max(0, diffIndex - 1);
+      if (actions & (ACTION_DOWN | ACTION_RIGHT)) diffIndex = Math.min(DIFF_ORDER.length - 1, diffIndex + 1);
+      world.state.difficulty = DIFF_ORDER[diffIndex];
+      sound.unlock();
+      announce(`Difficulty ${DIFF_NAMES[DIFF_ORDER[diffIndex]]}. Press Enter to kick off.`);
+    }
     if (actions & ACTION_CONFIRM) {
       sound.unlock();
       if (screen === SCREEN_TITLE || screen === SCREEN_OVER) startMatch();
@@ -182,7 +256,15 @@ function runGame() {
 
   function frame(now) {
     requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+    // Slow motion after a goal: for a count of frames the clock that feeds the fixed-step
+    // loop runs at a third of its pace, so the celebration hangs in the air while the sim
+    // itself still advances in the same fixed steps — replays and staged scenes agree.
+    let frameSeconds = Math.min((now - last) / 1000, MAX_FRAME);
+    if (slowmoFrames > 0) {
+      frameSeconds *= 0.35;
+      slowmoFrames -= 1;
+    }
+    accumulator += frameSeconds;
     last = now;
     handleActions();
     if (screen === SCREEN_PLAY) {

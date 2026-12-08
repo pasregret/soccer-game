@@ -104,6 +104,19 @@ export const TEAM = {
   red: 1,
 };
 
+/**
+ * The three difficulties, as tunings of the RED side only — the visitor's team is the one
+ * being made stronger or weaker, and Pro is the neutral the staged matches are played at:
+ * every multiplier is exactly 1 there, so the AI-versus-AI game is the Pro game. Speed
+ * scales red's movement caps, decide stretches or sharpens its reaction time between
+ * decisions, and aim scales the wander on its shots.
+ */
+export const DIFFICULTY = {
+  amateur: { speed: 0.93, decide: 1.3, aim: 1.45 },
+  pro: { speed: 1, decide: 1, aim: 1 },
+  legend: { speed: 1.05, decide: 0.82, aim: 0.68 },
+};
+
 /** Formation spots in attack coordinates: x from own goal (0) to the other goal (1). */
 export const FORMATION = [
   { role: 'gk', x: 0.045, y: 0.5 },
