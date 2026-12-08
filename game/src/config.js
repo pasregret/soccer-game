@@ -44,8 +44,14 @@ export const PLAYER = {
   sprintSpeed: 292,
   /** How fast a player gets up to speed, and turns. */
   accel: 1500,
-  /** Exponential approach rate for velocity: higher is snappier, lower is glidey. */
+  /** Exponential approach rate for velocity: higher is snappier, lower is glidey. A global
+   * raise was tried for v5 (12) and swung the seeds table to 16W/0D/4L, so the shared rate
+   * stays at 10.5 — the tighter turn below is human-only instead (see movePlayers). */
   moveRate: 10.5,
+  /** How much snappier the human-steered player's turns are, as a multiplier on moveRate:
+   * the keys answer a beat sooner, and because it only ever applies to the player a human
+   * is steering, the autopilot matches and the seeds table are byte-for-byte untouched. */
+  humanTurnBoost: 1.4,
   /** A charged shot reaches full power after this long holding the shoot key. */
   chargeSeconds: 0.75,
   /** Sprinting drains this; walking refills it. An empty tank means no sprint. */

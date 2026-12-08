@@ -272,13 +272,15 @@ export function createWorld(random) {
     return best;
   }
 
-  function doPass(player) {
+  function doPass(player, humanPass) {
     const target = bestPassTarget(player);
     if (target === null) return 0;
     // Lead the receiver properly: aim where they will be when the ball arrives, and strike
     // the pass as hard as its length asks — a five-yard layoff is cushioned, a switch is driven.
+    // A human's pass leaves the foot a touch quicker (6% more pace); the AI's is unchanged,
+    // so the autopilot matches and the seeds table are byte-for-byte the v4 ones.
     const dist = distance(player.x, player.y, target.x, target.y);
-    const speed = clamp(430 + dist * 0.62, BALL.passSpeedMin, BALL.passSpeedMax);
+    const speed = clamp(430 + dist * 0.62, BALL.passSpeedMin, BALL.passSpeedMax) * (humanPass ? 1.06 : 1);
     const flight = dist / speed;
     ball.receiver = target;
     return kickBall(player, target.x + target.vx * flight * 0.9, target.y + target.vy * flight * 0.9, speed, false);
@@ -405,9 +407,14 @@ export function createWorld(random) {
       return 0;
     }
 
-    // A shot coming in: dive toward where the ball will cross the line.
+    // A shot coming in: dive toward where the ball will cross the line. On Legend the red
+    // keeper reads it a touch sooner — a lower speed bar for the dive, so he commits on
+    // strikes the Pro keeper would still be watching. (Pro, and the staged matches, are
+    // untouched: the bar only moves when the difficulty is legend and the keeper is red.)
+    const diveSpeed = KEEPER.diveSpeed
+      * (state.difficulty === 'legend' && player.team === 1 ? 0.9 : 1);
     if (ball.owner === null && ball.shotBy === foe && distBallGoal < KEEPER.diveRange
-        && Math.sign(ball.vx) === -intoPitch && Math.abs(ball.vx) > KEEPER.diveSpeed) {
+        && Math.sign(ball.vx) === -intoPitch && Math.abs(ball.vx) > diveSpeed) {
       const time = distBallGoal / Math.abs(ball.vx);
       const crossY = clamp(ball.y + ball.vy * time, PITCH.top + 12, PITCH.bottom - 12);
       player.dive = 0.5;
@@ -585,7 +592,7 @@ export function createWorld(random) {
   /** The human's player: movement from the keys, and pass / shoot / tackle from the presses. */
   function humanControl(player, human, dt) {
     const carrier = ball.owner;
-    if (human.pass && carrier === player) return doPass(player);
+    if (human.pass && carrier === player) return doPass(player, true);
     if (carrier === player) {
       // Holding the shoot key winds the shot up; letting go strikes it. A quick tap is a
       // placed shot, a full hold a driven one — and the ring fills while you hold.
@@ -614,8 +621,9 @@ export function createWorld(random) {
     return 0;
   }
 
-  function movePlayers(dt) {
-    for (const player of players) {
+  function movePlayers(dt, boostIndex) {
+    for (let index = 0; index < players.length; index += 1) {
+      const player = players[index];
       if (player.stun > 0) {
         player.stun -= dt;
         player.wishX = 0;
@@ -629,8 +637,11 @@ export function createWorld(random) {
       player.sprinting = false;
 
       // Exponential approach: a player spins up and settles smoothly instead of sliding at a
-      // fixed lerp, and a hard change of wish turns through the body, not around it.
-      const blend = 1 - Math.exp(-PLAYER.moveRate * dt);
+      // fixed lerp, and a hard change of wish turns through the body, not around it. The one
+      // player a human is steering turns on a quicker rate (humanTurnBoost) — the keys answer
+      // a beat sooner — and every other player, and every autopilot match, keeps the v4 rate.
+      const rate = index === boostIndex ? PLAYER.moveRate * PLAYER.humanTurnBoost : PLAYER.moveRate;
+      const blend = 1 - Math.exp(-rate * dt);
       player.vx += (player.wishX - player.vx) * blend;
       player.vy += (player.wishY - player.vy) * blend;
       player.x += player.vx * dt;
@@ -910,7 +921,8 @@ export function createWorld(random) {
       // A kick changes the ball at once; the rest of the step must see the new carrier state.
       if (ball.owner !== null && ball.owner.stun > 0) ball.owner = null;
     }
-    movePlayers(dt);
+    // The human's player turns on the quicker rate; with no human at the keys, nobody does.
+    movePlayers(dt, human !== null ? state.active : -1);
     events |= moveBall(dt);
     return events;
   }
@@ -925,7 +937,7 @@ export function createWorld(random) {
         wishMove(player, player.homeX, player.homeY, PLAYER.jogSpeed * 0.6);
       }
     }
-    movePlayers(dt);
+    movePlayers(dt, -1);
     if (ball.owner !== null) {
       ball.x = ball.owner.x + ball.owner.faceX * BALL.dribbleGap;
       ball.y = ball.owner.y + ball.owner.faceY * BALL.dribbleGap;
@@ -1272,7 +1284,7 @@ export function createWorld(random) {
         }
       }
     }
-    movePlayers(dt);
+    movePlayers(dt, -1);
     return events;
   }
 

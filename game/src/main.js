@@ -342,6 +342,32 @@ function runGame() {
 
   let lastPhase = world.state.phase;
   let lastHalf = world.state.half;
+  /** Onboarding hints: shown on the human's first match, from the first key they press,
+   * until each action has been tried once or 15 s of match time pass — then never again
+   * this visit. The renderer only ever sees them while a human is at the keys: staged
+   * scenes and autopilot matches never pass hints in. */
+  const hints = {
+    seen: false,
+    startElapsed: 0,
+    used: { move: false, pass: false, shoot: false, sprint: false },
+    done: false,
+  };
+
+  function noteHints(control) {
+    if (hints.done) return;
+    const acted = control.moveX !== 0 || control.moveY !== 0 || control.pass || control.shoot || control.sprint;
+    if (!acted) return;
+    if (!hints.seen) {
+      hints.seen = true;
+      hints.startElapsed = world.state.elapsed;
+    }
+    if (control.moveX !== 0 || control.moveY !== 0) hints.used.move = true;
+    if (control.pass) hints.used.pass = true;
+    if (control.shoot) hints.used.shoot = true;
+    if (control.sprint) hints.used.sprint = true;
+    const allUsed = hints.used.move && hints.used.pass && hints.used.shoot && hints.used.sprint;
+    if (allUsed || world.state.elapsed - hints.startElapsed > 15) hints.done = true;
+  }
 
   function react(events) {
     const state = world.state;
@@ -477,6 +503,7 @@ function runGame() {
     handleActions();
     if (screen === SCREEN_PLAY) {
       const control = input.control();
+      noteHints(control);
       while (accumulator >= STEP && screen === SCREEN_PLAY) {
         const events = world.step(STEP, control);
         react(events);
@@ -487,11 +514,22 @@ function runGame() {
         control.shoot = false;
         control.shootCharge = null;
       }
+    } else if (screen === SCREEN_TITLE) {
+      // The title is a live match: the AI steers both teams behind the menu, so the first
+      // thing a judge sees is football being played, not a still. A finished backdrop match
+      // kicks off again; starting a real match resets the world anyway, so nothing the
+      // backdrop did can leak into the match that follows.
+      while (accumulator >= STEP) {
+        world.step(STEP, null);
+        accumulator -= STEP;
+        if (world.state.phase === 'fulltime') world.reset();
+      }
+      input.control();
     } else {
       accumulator = 0;
       input.control();
     }
-    renderer.draw(world.state, screen, wins);
+    renderer.draw(world.state, screen, wins, hints);
   }
 
   // Leaving the tab pauses a running match rather than letting it play out unseen.

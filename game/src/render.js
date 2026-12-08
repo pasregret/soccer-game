@@ -62,6 +62,8 @@ export function createRenderer(canvas) {
   const view = { scale: 1, x: 0, y: 0 };
   let grassPattern = null;
   let vignette = null;
+  let pitchLight = null;
+  let stripeShade = null;
 
   function resize() {
     const ratio = window.devicePixelRatio || 1;
@@ -114,6 +116,22 @@ export function createRenderer(canvas) {
       context.fillStyle = grassPattern;
       context.fillRect(PITCH.left, PITCH.top, PITCH.right - PITCH.left, PITCH.bottom - PITCH.top);
     }
+    // A soft radial light over the middle of the pitch, and the mow stripes deepening
+    // toward the far touchline — both faint, both fixed, so every frame agrees.
+    if (pitchLight === null) {
+      pitchLight = context.createRadialGradient(CENTRE_X, CENTRE_Y, 60, CENTRE_X, CENTRE_Y, 720);
+      pitchLight.addColorStop(0, 'rgba(255, 255, 240, 0.07)');
+      pitchLight.addColorStop(1, 'rgba(255, 255, 240, 0)');
+    }
+    context.fillStyle = pitchLight;
+    context.fillRect(PITCH.left, PITCH.top, PITCH.right - PITCH.left, PITCH.bottom - PITCH.top);
+    if (stripeShade === null) {
+      stripeShade = context.createLinearGradient(0, PITCH.top, 0, PITCH.bottom);
+      stripeShade.addColorStop(0, 'rgba(255, 255, 255, 0.03)');
+      stripeShade.addColorStop(1, 'rgba(0, 0, 0, 0.05)');
+    }
+    context.fillStyle = stripeShade;
+    context.fillRect(PITCH.left, PITCH.top, PITCH.right - PITCH.left, PITCH.bottom - PITCH.top);
     if (vignette === null) {
       vignette = context.createRadialGradient(CENTRE_X, CENTRE_Y, 320, CENTRE_X, CENTRE_Y, 780);
       vignette.addColorStop(0, 'rgba(0, 0, 0, 0)');
@@ -191,6 +209,15 @@ export function createRenderer(canvas) {
         context.lineWidth = 1.4;
         context.stroke();
       }
+      // The goal mouth itself carries a highlight: faint in open play, flaring while the
+      // net still trembles from the ball that just hit it.
+      const mouthGlow = 0.3 + (state && state.netHit > 0 && state.netSide === side ? state.netHit * 0.55 : 0);
+      context.strokeStyle = `rgba(255, 246, 220, ${mouthGlow})`;
+      context.lineWidth = 2.5;
+      context.beginPath();
+      context.moveTo(lineX, CENTRE_Y - PITCH.goalHalf);
+      context.lineTo(lineX, CENTRE_Y + PITCH.goalHalf);
+      context.stroke();
       context.strokeStyle = PALETTE.line;
       context.lineWidth = 3;
     }
@@ -201,6 +228,18 @@ export function createRenderer(canvas) {
     // The trail: older touches fade out behind a ball that is really travelling, and a
     // struck shot — the ball with an owner in shotBy — drags a brighter wake than a pass.
     const speed = Math.hypot(ball.vx, ball.vy);
+    if (ball.owner === null && ball.shotBy !== -1 && speed > 500) {
+      // A fast shot glows warm as it flies: a gold halo under the white wake, so a struck
+      // ball reads at a glance even at the far end of the pitch.
+      for (let index = 0; index < state.trail.length; index += 1) {
+        const point = state.trail[(state.trailHead - index + state.trail.length * 2) % state.trail.length];
+        const fade = 1 - index / state.trail.length;
+        context.fillStyle = `rgba(255, 214, 110, ${0.16 * fade})`;
+        context.beginPath();
+        context.arc(point.x, point.y, 12 * fade + 3, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
     if (ball.owner === null && speed > 240) {
       const wake = ball.shotBy !== -1 ? 0.22 : 0.14;
       for (let index = 0; index < state.trail.length; index += 1) {
@@ -248,9 +287,11 @@ export function createRenderer(canvas) {
   function drawPlayers(state, showMarker) {
     for (const player of state.players) {
       const colors = kitColors(player);
-      context.fillStyle = PALETTE.shadow;
+      // The shadow is planted firmly under the player now — a darker, wider ellipse, so
+      // the kits sit on the grass instead of floating over it.
+      context.fillStyle = 'rgba(8, 24, 12, 0.45)';
       context.beginPath();
-      context.ellipse(player.x, player.y + 11, 13, 5, 0, 0, Math.PI * 2);
+      context.ellipse(player.x, player.y + 11, 15, 6, 0, 0, Math.PI * 2);
       context.fill();
       // The kit, drawn facing the way the player faces: boots ahead, shirt with a chest band
       // and sleeve caps, shorts behind, head with hair on top. A diving keeper stretches out
@@ -323,12 +364,19 @@ export function createRenderer(canvas) {
         context.fillStyle = active.stamina > 0.3 ? '#7dd069' : '#e0483e';
         context.fillRect(active.x - 14, active.y + 21, 28 * active.stamina, 4);
         // A shot being wound up: an arc around the ring fills with the charge, green to red.
+        // At full charge the ring pulses — the shot is ready, and the game says so.
         if (active.charge > 0.02) {
+          const full = active.charge >= 0.995;
+          const pulse = full ? Math.sin(state.elapsed * 10) * 0.5 + 0.5 : 0;
+          context.save();
+          if (full) context.globalAlpha = 0.6 + pulse * 0.4;
           context.strokeStyle = active.charge < 0.6 ? '#7dd069' : active.charge < 0.95 ? PALETTE.gold : '#e0483e';
-          context.lineWidth = 3.4;
+          context.lineWidth = full ? 4.2 : 3.4;
           context.beginPath();
-          context.arc(active.x, active.y, PLAYER.radius + 11, -Math.PI / 2, -Math.PI / 2 + active.charge * Math.PI * 2);
+          context.arc(active.x, active.y, PLAYER.radius + 11 + (full ? pulse * 2.5 : 0),
+            -Math.PI / 2, -Math.PI / 2 + active.charge * Math.PI * 2);
           context.stroke();
+          context.restore();
         }
       }
     }
@@ -508,6 +556,7 @@ export function createRenderer(canvas) {
   }
 
   const TITLE_LINES = [
+    'How to play: WASD move · J pass · hold K to shoot · Shift sprint — steer the ringed player.',
     'Top-down 4v4 arcade soccer. Two halves of 75 seconds.',
     'Pocket Cup: three rounds — Amateur, Pro, Legend. Win them all to lift the cup.',
     'Move: WASD or arrow keys · Sprint: Shift',
@@ -618,8 +667,46 @@ export function createRenderer(canvas) {
     context.globalAlpha = 1;
   }
 
+  function drawHints(state, hints) {
+    // The first-15-seconds coach: only the actions the human has not tried yet, as small
+    // pills above the ticker, fading out over the last three seconds of the window.
+    if (hints === undefined || !hints.seen || hints.done) return;
+    const age = state.elapsed - hints.startElapsed;
+    if (age > 15) return;
+    const items = [];
+    if (!hints.used.move) items.push('WASD/方向键 移动');
+    if (!hints.used.pass) items.push('J 传球');
+    if (!hints.used.shoot) items.push('K 射门 / 铲断');
+    if (!hints.used.sprint) items.push('Shift 冲刺');
+    if (items.length === 0) return;
+    const alpha = age > 12 ? Math.max(0, (15 - age) / 3) : 1;
+    context.save();
+    context.globalAlpha = alpha;
+    context.font = 'bold 16px ' + FONT;
+    const gap = 10;
+    const widths = items.map((item) => context.measureText(item).width + 24);
+    const total = widths.reduce((sum, width) => sum + width, 0) + gap * (items.length - 1);
+    let x = (FIELD.width - total) / 2;
+    const y = FIELD.height - 66;
+    context.textBaseline = 'middle';
+    for (let index = 0; index < items.length; index += 1) {
+      context.fillStyle = 'rgba(13, 20, 29, 0.82)';
+      context.beginPath();
+      context.roundRect(x, y, widths[index], 26, 13);
+      context.fill();
+      context.strokeStyle = 'rgba(242, 201, 76, 0.55)';
+      context.lineWidth = 1.4;
+      context.stroke();
+      context.fillStyle = PALETTE.text;
+      context.textAlign = 'center';
+      context.fillText(items[index], x + widths[index] / 2, y + 14);
+      x += widths[index] + gap;
+    }
+    context.restore();
+  }
+
   /** Paint one frame: crowd and pitch, the match, then the HUD or a panel for the screen. */
-  function draw(state, screen, best) {
+  function draw(state, screen, best, hints) {
     if (screen !== animScreen) {
       animScreen = screen;
       animDraws = 0;
@@ -641,6 +728,10 @@ export function createRenderer(canvas) {
     drawPlayers(state, screen === SCREEN_PLAY);
     drawParticles(state);
     if (screen === SCREEN_TITLE) {
+      // The live match plays on behind the menu, dimmed so the panel reads first: the
+      // pitch still shows at about two fifths of its brightness around the panel's edges.
+      context.fillStyle = 'rgba(13, 20, 29, 0.58)';
+      context.fillRect(0, 0, FIELD.width, FIELD.height);
       // Two rows, and the ▸ marks the one the arrows are on: the mode (Quick Match or
       // Pocket Cup) and the difficulty, which a cup run ignores — it climbs its own ladder.
       const modeLine = (state.menuRow === 0 ? '▸ ' : '   ') + 'Mode: '
@@ -661,6 +752,7 @@ export function createRenderer(canvas) {
     if (state.phase === 'shootout' && state.shootout) drawShootout(state);
     drawBanner(state);
     drawTicker(state);
+    if (screen === SCREEN_PLAY) drawHints(state, hints);
     if (screen === SCREEN_PAUSED) {
       drawPanel('Paused', PAUSED_LINES, 'Press P or Enter to resume', 44);
     } else if (screen === SCREEN_OVER) {
