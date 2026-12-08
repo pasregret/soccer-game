@@ -3,7 +3,7 @@
 // striped grass with the halfway line, centre circle, penalty boxes and a net at each end, ringed
 // by a simple crowd. Flat colours and canvas text; a frame allocates nothing but label strings
 // that change.
-import { FIELD, FONT, MATCH, PALETTE, PITCH, PLAYER } from './config.js';
+import { CUP_DIFFS, DIFF_NAMES, FIELD, FONT, MATCH, PALETTE, PITCH, PLAYER } from './config.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
@@ -284,6 +284,10 @@ export function createRenderer(canvas) {
       context.arc(0, -PLAYER.radius + 3.4, 4.6, 0, Math.PI * 2);
       context.arc(0, PLAYER.radius - 3.4, 4.6, 0, Math.PI * 2);
       context.fill();
+      // The shirt number, on the back of the kit: it turns with the player, as a real
+      // number does, and sits clear of the chest band and the head.
+      context.textBaseline = 'middle';
+      text(String(player.number), -6.5, 0, 10, 'rgba(255, 255, 255, 0.92)', 'center');
       context.fillStyle = PALETTE.skin;
       context.beginPath();
       context.arc(1.5, 0, 4.8, 0, Math.PI * 2);
@@ -505,9 +509,11 @@ export function createRenderer(canvas) {
 
   const TITLE_LINES = [
     'Top-down 4v4 arcade soccer. Two halves of 75 seconds.',
+    'Pocket Cup: three rounds — Amateur, Pro, Legend. Win them all to lift the cup.',
     'Move: WASD or arrow keys · Sprint: Shift',
     'Pass: J or Z · Hold K, X or Space to charge a shot, release to strike',
     'Tap shoot without the ball to tackle. You steer the ringed player.',
+    'Sound: M toggles the crowd and effects on or off.',
   ];
   const PAUSED_LINES = ['The match waits for you.'];
 
@@ -588,6 +594,30 @@ export function createRenderer(canvas) {
     }
   }
 
+  /**
+   * The champion's confetti: flecks in the cup's colours, falling on a fixed pattern as
+   * the panel sits there — driven by the renderer's own draw count, so it moves even
+   * though the world has stopped stepping at full time.
+   */
+  function drawCupConfetti() {
+    const colors = [PALETTE.gold, PALETTE.blue, PALETTE.red, PALETTE.text];
+    const t = animDraws / 60;
+    for (let index = 0; index < 90; index += 1) {
+      const seedX = (index * 137) % FIELD.width;
+      const speed = 26 + (index % 5) * 13;
+      const y = ((t * speed + index * 61) % (FIELD.height + 40)) - 20;
+      const x = seedX + Math.sin(t * 1.6 + index * 1.3) * 18;
+      context.save();
+      context.translate(x, y);
+      context.rotate(t * 2 + index);
+      context.fillStyle = colors[index % colors.length];
+      context.globalAlpha = 0.9;
+      context.fillRect(-4, -2, 8, 4);
+      context.restore();
+    }
+    context.globalAlpha = 1;
+  }
+
   /** Paint one frame: crowd and pitch, the match, then the HUD or a panel for the screen. */
   function draw(state, screen, best) {
     if (screen !== animScreen) {
@@ -611,11 +641,20 @@ export function createRenderer(canvas) {
     drawPlayers(state, screen === SCREEN_PLAY);
     drawParticles(state);
     if (screen === SCREEN_TITLE) {
-      const diffLine = 'Difficulty: ' + [['amateur', 'Amateur'], ['pro', 'Pro'], ['legend', 'Legend']]
-        .map(([key, label]) => (state.difficulty === key ? `‹ ${label.toUpperCase()} ›` : label))
-        .join('    ');
-      drawPanel('POCKET STRIKERS', [...TITLE_LINES, diffLine, `Career wins: ${best}`],
-        'Enter to kick off · arrow keys choose difficulty', 52);
+      // Two rows, and the ▸ marks the one the arrows are on: the mode (Quick Match or
+      // Pocket Cup) and the difficulty, which a cup run ignores — it climbs its own ladder.
+      const modeLine = (state.menuRow === 0 ? '▸ ' : '   ') + 'Mode: '
+        + (state.mode === 'quick' ? '‹ QUICK MATCH ›' : 'QUICK MATCH')
+        + '    '
+        + (state.mode === 'cup' ? '‹ POCKET CUP ›' : 'POCKET CUP');
+      const diffLine = (state.menuRow === 1 ? '▸ ' : '   ') + 'Difficulty: '
+        + (state.mode === 'cup'
+          ? 'Amateur → Pro → Legend'
+          : [['amateur', 'Amateur'], ['pro', 'Pro'], ['legend', 'Legend']]
+            .map(([key, label]) => (state.difficulty === key ? `‹ ${label.toUpperCase()} ›` : label))
+            .join('    '));
+      drawPanel('POCKET STRIKERS', [...TITLE_LINES, modeLine, diffLine, `Career wins: ${best}`],
+        '↑↓ choose a row · ←→ change it · Enter to play', 52);
       return;
     }
     drawScoreboard(state);
@@ -625,13 +664,45 @@ export function createRenderer(canvas) {
     if (screen === SCREEN_PAUSED) {
       drawPanel('Paused', PAUSED_LINES, 'Press P or Enter to resume', 44);
     } else if (screen === SCREEN_OVER) {
-      const lines = [
-        `Blue ${state.score[0]} - ${state.score[1]} Red`,
-        resultLine(state),
-      ];
-      if (state.shootout) lines.push(`Penalties ${state.shootout.score[0]} - ${state.shootout.score[1]}`);
-      lines.push(statsLine(state), possLine(state), ...scorerLines(state, 2), `Career wins: ${best}`);
-      drawPanel('FULL TIME', lines, 'Press Enter for a rematch', 48);
+      const cup = state.cup;
+      if (cup !== null && cup.champion) {
+        const lines = [
+          'Blue lifts the Pocket Cup!',
+          'Three rounds, three wins — Amateur, Pro and Legend beaten.',
+          `Blue ${state.score[0]} - ${state.score[1]} Red`,
+          statsLine(state), possLine(state), `Career wins: ${best}`,
+        ];
+        drawCupConfetti();
+        drawPanel('CHAMPIONS!', lines, 'Press Enter for the title screen', 48);
+      } else if (cup !== null && cup.done) {
+        const lines = [
+          `Blue ${state.score[0]} - ${state.score[1]} Red`,
+          resultLine(state),
+          `Knocked out in round ${cup.round} — ${cup.wins} ${cup.wins === 1 ? 'win' : 'wins'} in the cup.`,
+          statsLine(state), possLine(state), `Career wins: ${best}`,
+        ];
+        drawPanel('CUP OVER', lines, 'Press Enter for the title screen', 48);
+      } else if (cup !== null) {
+        const lines = [
+          `Blue ${state.score[0]} - ${state.score[1]} Red`,
+          resultLine(state),
+        ];
+        if (state.shootout) lines.push(`Penalties ${state.shootout.score[0]} - ${state.shootout.score[1]}`);
+        lines.push(
+          `Next: ${DIFF_NAMES[CUP_DIFFS[cup.round - 1]]} — round ${cup.round} of 3.`,
+          `Cup wins so far: ${cup.wins}`,
+          statsLine(state), possLine(state),
+        );
+        drawPanel(`CUP — ROUND ${cup.round - 1} WON`, lines, 'Press Enter for the next match', 44);
+      } else {
+        const lines = [
+          `Blue ${state.score[0]} - ${state.score[1]} Red`,
+          resultLine(state),
+        ];
+        if (state.shootout) lines.push(`Penalties ${state.shootout.score[0]} - ${state.shootout.score[1]}`);
+        lines.push(statsLine(state), possLine(state), ...scorerLines(state, 2), `Career wins: ${best}`);
+        drawPanel('FULL TIME', lines, 'Press Enter for a rematch', 48);
+      }
     }
   }
 

@@ -85,6 +85,17 @@ export function createWorld(random) {
     shootout: null,
     /** The chosen difficulty ('amateur' | 'pro' | 'legend'); tunes the red side only. */
     difficulty: 'pro',
+    /** The title-screen selection: 'quick' for one match, 'cup' for the Pocket Cup. */
+    mode: 'quick',
+    /** Which title-screen row the arrows are on (0 mode, 1 difficulty). */
+    menuRow: 0,
+    /**
+     * The cup run in progress, else null: { round, wins, done, champion, result, lastScore,
+     * lastPens }. The caller sets it before the first round; the world keeps the book after
+     * each match — a win advances the round (or lifts the cup on round 3), a loss ends it.
+     * A Quick Match leaves it null, so a plain match's simulation is untouched by the cup.
+     */
+    cup: null,
     /** The net ripple after a goal: 1 the moment the ball hits it, fading to 0. */
     netHit: 0,
     netSide: 0,
@@ -177,6 +188,9 @@ export function createWorld(random) {
   }
 
   function reset() {
+    // A fresh match clears the last match's cup result (the book for the round about to
+    // be played); the round, the wins and the done/champion flags carry over the run.
+    if (state.cup !== null) state.cup.result = null;
     state.score = [0, 0];
     state.half = 1;
     state.clock = 0;
@@ -981,6 +995,28 @@ export function createWorld(random) {
       events |= shootoutStep(dt, human);
     }
     // 'fulltime': nothing moves but the particles and the clock of the day.
+    // A cup match's book is kept the moment it ends, once: a win advances the round (or
+    // lifts the cup on round 3), a loss ends the run. The caller reads state.cup to decide
+    // what panel to show; a Quick Match has no cup, so nothing here can change its sim.
+    if (state.phase === 'fulltime' && state.cup !== null && state.cup.result === null) {
+      const blueWon = state.score[0] > state.score[1]
+        || (state.shootout !== null && state.shootout.winner === 0);
+      state.cup.result = blueWon ? 'win' : 'loss';
+      state.cup.lastScore = [state.score[0], state.score[1]];
+      state.cup.lastPens = state.shootout !== null
+        ? [state.shootout.score[0], state.shootout.score[1]] : null;
+      if (blueWon) {
+        state.cup.wins += 1;
+        if (state.cup.round >= 3) {
+          state.cup.champion = true;
+          state.cup.done = true;
+        } else {
+          state.cup.round += 1;
+        }
+      } else {
+        state.cup.done = true;
+      }
+    }
     return events;
   }
 

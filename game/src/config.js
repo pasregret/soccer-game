@@ -117,6 +117,15 @@ export const DIFFICULTY = {
   legend: { speed: 1.05, decide: 0.82, aim: 0.68 },
 };
 
+/** Display names for the three difficulties, shared by the title and the cup panels. */
+export const DIFF_NAMES = { amateur: 'Amateur', pro: 'Pro', legend: 'Legend' };
+
+/**
+ * The Pocket Cup: three rounds against escalating opposition — Amateur, then Pro, then
+ * Legend. Win a round to advance; lose one and the cup is over.
+ */
+export const CUP_DIFFS = ['amateur', 'pro', 'legend'];
+
 /** Formation spots in attack coordinates: x from own goal (0) to the other goal (1). */
 export const FORMATION = [
   { role: 'gk', x: 0.045, y: 0.5 },

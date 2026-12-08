@@ -11,6 +11,8 @@ export const ACTION_UP = 16;
 export const ACTION_DOWN = 32;
 export const ACTION_LEFT = 64;
 export const ACTION_RIGHT = 128;
+/** One-shot mute toggle (M), for the sound on or off. */
+export const ACTION_MUTE = 256;
 
 const LEFT = new Set(['ArrowLeft', 'KeyA']);
 const RIGHT = new Set(['ArrowRight', 'KeyD']);
@@ -21,6 +23,7 @@ const PASS = new Set(['KeyJ', 'KeyZ']);
 const SHOOT = new Set(['KeyK', 'KeyX', 'Space']);
 const CONFIRM = new Set(['Enter']);
 const PAUSE = new Set(['KeyP', 'Escape']);
+const MUTE = new Set(['KeyM']);
 
 export function createInput(target) {
   const held = { left: false, right: false, up: false, down: false, sprint: false };
@@ -57,6 +60,8 @@ export function createInput(target) {
       if (!event.repeat) actions |= ACTION_CONFIRM;
     } else if (PAUSE.has(event.code)) {
       if (!event.repeat) actions |= ACTION_PAUSE;
+    } else if (MUTE.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_MUTE;
     } else return;
     event.preventDefault();
   });
@@ -107,9 +112,9 @@ export function createInput(target) {
         shootCharge: charge,
       };
     },
-    /** The menu presses (confirm, pause, direction taps) since the last call, as flags. */
+    /** The menu presses (confirm, pause, direction taps, mute) since the last call, as flags. */
     takeActions() {
-      const mask = ACTION_CONFIRM | ACTION_PAUSE | ACTION_UP | ACTION_DOWN | ACTION_LEFT | ACTION_RIGHT;
+      const mask = ACTION_CONFIRM | ACTION_PAUSE | ACTION_UP | ACTION_DOWN | ACTION_LEFT | ACTION_RIGHT | ACTION_MUTE;
       const taken = actions & mask;
       actions &= ~mask;
       return taken;
